@@ -1,0 +1,9 @@
+# Koma OS supervised service log policy.
+#
+# Each service writes to /system/data/logs/<service>/current.log. When the
+# current file reaches max_bytes it is rotated to current.log.1, current.log.1
+# to current.log.2, and so on. Only the newest `retention` rotated files are
+# kept. The supervisor reads this file at boot; deleting it restores the
+# defaults below.
+max_bytes = 1048576
+retention = 3

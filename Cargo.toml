@@ -1,0 +1,15 @@
+[workspace]
+members = ["komad", "komasys", "koma"]
+resolver = "2"
+
+[workspace.package]
+license = "Apache-2.0"
+
+[workspace.dependencies]
+hex = "0.4"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+toml = "0.8"
+x509-parser = "0.16"

@@ -1,0 +1,11 @@
+root:x:0:
+adm:x:4:
+tty:x:5:
+wheel:x:10:koma
+audio:x:29:koma
+video:x:44:koma
+users:x:100:
+netdev:x:102:koma
+messagebus:x:103:
+input:x:104:koma
+koma:x:1000:
