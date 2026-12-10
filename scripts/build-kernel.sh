@@ -2,13 +2,14 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../config/versions.env
+source "$ROOT/config/versions.env"
 CACHE_DIR="$ROOT/build/cache"
 OUTPUT_ROOT="$ROOT/build/output"
 SOURCE_PARENT="$ROOT/build/kernel-source"
 CONFIG_FRAGMENT="$ROOT/src/kernel/base.config"
-TIMEOUT_COMMAND="timeout"
 
-RAW_TARGET="${1:-6.18.64}"
+RAW_TARGET="${1:-$KERNEL_VERSION}"
 BUILD_COUNTER="${2:-}"
 
 if [[ "$RAW_TARGET" == *"-koma."* ]]; then

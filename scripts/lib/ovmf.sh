@@ -57,7 +57,8 @@ koma_resolve_ovmf() {
 }
 
 # Usage: koma_ovmf_qemu_args <writable-vars-copy>
-# Populates the array KOMA_OVMF_ARGS.
+# Populates the array KOMA_OVMF_ARGS for the caller.
+# shellcheck disable=SC2034
 koma_ovmf_qemu_args() {
     local vars_copy="$1"
     KOMA_OVMF_ARGS=()

@@ -1,19 +1,33 @@
 # QEMU manual run
 
-Suba a imagem de forma interativa (após gerar o kernel e anotar o `BUILD_ID`):
+Os testes automatizados podem ser executados no container:
 
 ```bash
-./tests/manual/run-qemu.sh 6.18.64-koma.1
+./scripts/docker-dev.sh build
+./scripts/docker-dev.sh prepare "$BUILD_ID"
+./scripts/docker-dev.sh e2e "$BUILD_ID"
 ```
 
-Para boot direto por kernel + initramfs:
+Para gerar a imagem usada no boot manual:
 
 ```bash
-./tests/manual/run-qemu.sh --initramfs 6.18.64-koma.1
+./scripts/docker-dev.sh disk "$BUILD_ID"
+```
+
+Suba a imagem de forma interativa no host, sem recompilar:
+
+```bash
+KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh "$BUILD_ID"
+```
+
+Para boot direto por kernel + initramfs já preparado:
+
+```bash
+KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --initramfs "$BUILD_ID"
 ```
 
 Dicas rápidas:
-- Use `KOMA_DISK_REUSE=1` para reaproveitar a imagem existente sem recriar.
+- `KOMA_PREBUILT=1` reutiliza initramfs/imagem existentes e exige apenas QEMU/OVMF no host.
 - Login no console: usuário `koma`, senha `koma` (`sudo` liberado).
 
 ## Comandos simples para testar dentro da VM

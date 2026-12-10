@@ -76,9 +76,13 @@ def main() -> int:
     if missing:
         return fail("missing files: " + ", ".join(missing))
 
-    kernel_config = root / "build/kernel-source/linux-6.18.64/.config"
+    build_match = BUILD_ID_PATTERN.fullmatch(build_dir.name)
+    if not build_match:
+        return fail("build directory name must use the <version>-koma.<counter> format")
+    kernel_version = build_dir.name.rsplit("-koma.", 1)[0]
+    kernel_config = root / "build/kernel-source" / f"linux-{kernel_version}" / ".config"
     if not kernel_config.is_file():
-        return fail("effective kernel .config is missing")
+        return fail(f"effective kernel .config is missing for Linux {kernel_version}")
     config_text = kernel_config.read_text(encoding="utf-8")
     for required_option in (
         "CONFIG_KEXEC=y",
@@ -88,10 +92,6 @@ def main() -> int:
             return fail(f"missing effective kernel option: {required_option}")
     if re.search(r"^CONFIG_WATCHDOG(?:_CORE)?=(?:y|m)$", config_text, re.MULTILINE):
         return fail("watchdog support must not be enabled in the effective kernel config")
-
-    kernel_size = (build_dir / "vmlinuz").stat().st_size
-    if kernel_size >= 15 * 1024 * 1024:
-        return fail(f"vmlinuz is {kernel_size} bytes; limit is 14942208 bytes")
 
     try:
         manifest = json.loads((build_dir / "manifest.json").read_text(encoding="utf-8"))

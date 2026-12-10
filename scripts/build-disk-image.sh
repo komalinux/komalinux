@@ -337,7 +337,7 @@ mkdir -p "$ROOT_STAGE/linux/resources/lib/firmware"
 cp -a "$FIRMWARE_STASH/." "$ROOT_STAGE/linux/resources/lib/firmware/"
 rm -f "$ROOT_STAGE/linux/resources/lib/firmware/README"
 
-for binary in systemd-udevd udevadm modprobe depmod lsmod; do
+for binary in komad komasys koma koma-selftest systemd-udevd udevadm modprobe depmod lsmod; do
     [[ -x "$ROOT_STAGE/linux/resources/bin/$binary" ]] \
         || fail "userland binary is missing from the disk root: $binary"
 done

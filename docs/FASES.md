@@ -14,12 +14,15 @@
 
 | Área | Estado | Evidência |
 | --- | --- | --- |
-| Workspace Rust (`komad`, `komasys`, `koma`) | Concluído | `cargo check/test --workspace` verdes |
+| Workspace Rust (`komad`, `komasys`, `koma`, `koma-selftest`) | Concluído | `cargo check/test --workspace` verdes |
 | Kernel próprio e assinatura de módulos | Concluído | `scripts/build-kernel.sh`, `src/kernel/base.config` |
 | Initramfs e árvore de userland | Concluído | `scripts/build-initramfs.sh` |
 | Imagem GPT + OVMF + GRUB2 | Concluído | `scripts/build-disk-image.sh` |
 | `komad` PID 1, udev, rede, TTYs, logs, socket | Concluído | testes E2E de disco/udev/rede/userland |
-| `koma space` OverlayFS + namespaces | Concluído | testes unitários e selftest de space |
+| `koma space` OverlayFS + namespaces | Concluído | testes unitários e `test-qemu-space.sh` |
+| Ambiente Docker de desenvolvimento | Concluído | `Dockerfile`, `scripts/docker-dev.sh` |
+| Imagem de produção sem `koma-selftest` | Próxima | hoje a imagem é de desenvolvimento/teste |
+| Pacote `koma-tests` | Próxima | empacotamento Debian, somente em imagens de teste |
 | Documentação de arquitetura e fases | Concluído | este documento + `ARQUITETURA.md` |
 | `apt`/`dpkg` + `koma-base` | Próxima | especificação em `ARQUITETURA.md` §10 |
 | Definições de serviço externalizadas | Próxima | hoje no Rust do `komad` |
@@ -38,7 +41,7 @@ modelo antigo do `komaos-lab`.
 
 ### 2.2. Entregas
 
-- workspace Rust com `komad`, `komasys` e `koma`;
+- workspace Rust com `komad`, `komasys`, `koma` e `koma-selftest`;
 - kernel próprio com `src/kernel/base.config` e pipeline de assinatura;
 - scripts independentes de build do kernel, userland, initramfs e imagem;
 - imagem GPT com ESP FAT32 e raiz ext4;
@@ -48,7 +51,8 @@ modelo antigo do `komaos-lab`.
 - socket `/run/koma/komad.sock` e CLI `komasys status|builds`;
 - `koma space` com OverlayFS, namespaces e bloqueio de space aninhado;
 - `/etc` construído na imagem a partir de `src/userland/etc`;
-- testes unitários e E2E migrados e adaptados.
+- testes unitários e E2E migrados e adaptados;
+- ambiente Docker reproduzível para build, testes estáticos e E2E.
 
 ### 2.3. Removido definitivamente
 
@@ -60,8 +64,9 @@ modelo antigo do `komaos-lab`.
 - `System Space` e `/system/services`;
 - gerenciador de pacotes/upgrade atômico próprio (`upgrade`, `kexec` de
   atualização, repositório mock, download/instalação de builds pelo `komad`);
+  o suporte de kernel a kexec permanece apenas como capacidade de recuperação;
 - scripts experimentais antigos em `scripts/vibe/`;
-- spikes, testes de repositório mock e testes de upgrade/kexec.
+- spikes, testes de repositório mock e testes de upgrade via kexec.
 
 ### 2.4. Decisões mantidas nesta fase
 
@@ -71,6 +76,12 @@ modelo antigo do `komaos-lab`.
   arquivos de configuração é melhoria futura, não bloqueante.
 - O kernel versionado e o `koma-base` são especificados agora, mas
   implementados na próxima fase.
+- `koma-selftest` é um binário separado do PID 1 e existe apenas para testes.
+  A imagem de produção não deve incluí-lo; o pacote `koma-tests` entra na fase
+  de empacotamento Debian e será instalado apenas em imagens de teste/CI.
+- O ambiente de desenvolvimento recomendado é Docker. O QEMU manual continua
+  podendo rodar no host com `KOMA_PREBUILT=1`, usando artefatos gerados no
+  container.
 
 ### 2.5. Critérios de aceite
 
@@ -80,7 +91,8 @@ modelo antigo do `komaos-lab`.
 - [x] nenhum script referencia `komaos-lab`, `src/userland/defaults`,
       `src/repo-mock` ou `/system/services`.
 - [x] build do kernel gera `build/output/<build-id>` completo.
-- [x] `tests/artifacts/run.sh <build-id>` passa.
+- [x] `tests/artifacts/run.sh <build-dir>` passa.
+- [x] `tests/e2e/test-qemu-space.sh <build-id>` passa.
 - [x] `tests/e2e/test-qemu-disk-boot.sh <build-id>` passa.
 - [x] `tests/e2e/test-qemu-udev.sh <build-id>` passa.
 - [x] `tests/e2e/test-qemu-userland.sh <build-id>` passa.
@@ -95,27 +107,21 @@ Os itens de build/QEMU dependem do host ter kernel sources, QEMU, OVMF, GRUB,
 
 ```bash
 # 1. estático
-cargo check --workspace
-cargo test --workspace
-bash -n scripts/*.sh scripts/lib/*.sh tests/artifacts/*.sh tests/e2e/*.sh tests/manual/*.sh
+./tests/run.sh static
 
 # 2. kernel (gera o Build ID e incrementa build/cache/build-counter)
 ./scripts/build-kernel.sh
 BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 
 # 3. artefatos
-./tests/artifacts/run.sh "build/output/$BUILD_ID"
+./tests/run.sh artifacts "$BUILD_ID"
 
 # 4. initramfs + imagem
-./scripts/build-initramfs.sh "$BUILD_ID"
+./tests/run.sh prepare "$BUILD_ID"
 ./scripts/build-disk-image.sh "$BUILD_ID"
 
-# 5. QEMU
-./tests/e2e/test-qemu-disk-boot.sh "$BUILD_ID"
-./tests/e2e/test-qemu-state.sh "$BUILD_ID"
-./tests/e2e/test-qemu-udev.sh "$BUILD_ID"
-./tests/e2e/test-qemu-userland.sh "$BUILD_ID"
-./tests/e2e/test-qemu-network.sh "$BUILD_ID"
+# 5. QEMU (executa os suites em sequência)
+./tests/run.sh e2e "$BUILD_ID"
 
 # 6. interativo
 ./tests/manual/run-qemu.sh "$BUILD_ID"
@@ -139,6 +145,8 @@ políticas em pacotes.
 - criar o pacote `koma-base` com `os-release`, `issue`, fontes, pinos,
   `dpkg-divert` e `Provides`;
 - empacotar o kernel como `koma-kernel-<versão>` e o metapacote `koma-kernel`;
+- criar o pacote `koma-tests` com o `koma-selftest`, sem instalá-lo na imagem
+  de produção;
 - montar a imagem com `apt`/`dpkg` operando sobre `/linux/resources` e
   `/system/config`;
 - usar `/system/data` como `/var` (banco do `dpkg`, caches, logs);
@@ -246,24 +254,22 @@ komasys diag
 
 ### 7.1. Por sessão de código
 
-- `cargo check --workspace`;
-- `cargo test --workspace`;
-- `cargo fmt --all -- --check`;
-- `bash -n scripts/*.sh scripts/lib/*.sh tests/**/*.sh`;
-- `git diff --check`.
+- `./scripts/docker-dev.sh static` (ou `./tests/run.sh static` no host);
+- o gate cobre fmt, check, clippy, test, `bash -n`, `git diff --check` e
+  `shellcheck`.
 
 ### 7.2. Por build de kernel
 
 - artefatos completos e hashes consistentes;
 - módulos assinados e catálogo não vazio;
-- `tests/artifacts/run.sh` verde;
+- `./tests/run.sh artifacts <build-id>` verde;
 - config efetiva sem watchdog.
 
 ### 7.3. Por entrega de sistema
 
 - imagem GPT válida;
 - boot OVMF/GRUB até `komad`;
-- E2E de disco, estado, udev, userland e rede verdes;
+- E2E de space, disco, estado, udev, userland e rede verdes;
 - nenhum `[FAIL]`, kernel panic ou aviso de overlayfs nos logs seriais.
 
 ---

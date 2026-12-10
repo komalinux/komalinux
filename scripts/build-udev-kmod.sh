@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Build the Koma OS Phase 3c device-management userland from pinned upstream
+# Build the Koma OS udev/kmod device-management userland from pinned upstream
 # sources: kmod (modprobe/depmod/... with zstd + xz module support) and the
 # systemd udev subset (systemd-udevd, udevadm and the default upstream rules).
 #
@@ -18,25 +18,13 @@ set -Eeuo pipefail
 # only reused when the pinned versions and the build configuration hash match.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../config/versions.env
+source "$ROOT/config/versions.env"
 
-KMOD_VERSION="34.4"
-KMOD_SHA256="4c7942dda4793d08f975270322db582c9701438afd4d76ed9e6e7cf4094cb967"
 KMOD_URL="https://mirrors.edge.kernel.org/pub/linux/utils/kernel/kmod/kmod-${KMOD_VERSION}.tar.xz"
-
-SYSTEMD_VERSION="256.7"
-SYSTEMD_SHA256="896d76ff65c88f5fd9e42f90d152b0579049158a163431dd77cdc57748b1d7b0"
 SYSTEMD_URL="https://github.com/systemd/systemd/archive/refs/tags/v${SYSTEMD_VERSION}.tar.gz"
-
-MESON_VERSION="1.6.1"
-MESON_SHA256="1eca49eb6c26d58bbee67fd3337d8ef557c0804e30a6d16bfdf269db997464de"
 MESON_URL="https://files.pythonhosted.org/packages/source/m/meson/meson-${MESON_VERSION}.tar.gz"
-
-GPERF_VERSION="3.1"
-GPERF_SHA256="588546b945bba4b70b6a3a616e80b4ab466e3f33024a352fc2198112cdbb3ae2"
 GPERF_URL="https://ftp.gnu.org/gnu/gperf/gperf-${GPERF_VERSION}.tar.gz"
-
-LIBCAP_VERSION="2.70"
-LIBCAP_SHA256="23a6ef8aadaf1e3e875f633bb2d116cfef8952dba7bc7c569b13458e1952b30f"
 LIBCAP_URL="https://mirrors.edge.kernel.org/pub/linux/libs/security/linux-privs/libcap2/libcap-${LIBCAP_VERSION}.tar.xz"
 
 CACHE_ROOT="${KOMA_USERLAND_CACHE:-$ROOT/build/cache/userland}"
@@ -50,7 +38,7 @@ JOBS="${JOBS:-$(nproc)}"
 
 # Any change to the configure/build recipe must bump this signature so an old
 # cache entry is not silently reused.
-BUILD_CONFIG_SIGNATURE="koma-3c-udev-kmod-r2"
+BUILD_CONFIG_SIGNATURE="koma-udev-kmod-r2"
 BUILD_CONFIG_SHA256="$(
     printf '%s\n' \
         "$BUILD_CONFIG_SIGNATURE" \
@@ -375,8 +363,8 @@ collect_runtime_libraries() {
 
     queue+=("$resources/bin/"* "$resources/lib/udev/"* "$libdir/libkmod.so.2")
 
-    local pass library soname
-    for pass in 1 2 3; do
+    local library soname
+    for _ in 1 2 3; do
         local -a next=()
         for library in "${queue[@]}"; do
             [[ -f "$library" ]] || continue
@@ -447,7 +435,7 @@ assemble_artifacts() {
     cp "$stage/etc/udev/udev.conf" "$config/udev.conf"
     {
         echo
-        echo "# Koma OS Phase 3c override"
+        echo "# Koma OS udev/kmod override"
         echo 'udev_log=err'
     } >> "$config/udev.conf"
     cp "$stage/usr/lib/udev/rules.d/"*.rules "$config/rules.d/"

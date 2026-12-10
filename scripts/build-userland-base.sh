@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Build the Koma OS Phase 4b base userland from pinned upstream artifacts.
+# Build the Koma OS base userland from pinned upstream artifacts.
 #
 # The result is a relocatable artifact tree:
 #
@@ -29,27 +29,14 @@ set -Eeuo pipefail
 # configuration hash matches.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../config/versions.env
+source "$ROOT/config/versions.env"
 
-UUTILS_VERSION="0.13.0"
-UUTILS_SHA256="2f457e5cc3d29bf7b75de5bb2ef60dd6276d1df8b90694bd52b5ec818c738fa6"
 UUTILS_URL="https://github.com/uutils/coreutils/releases/download/${UUTILS_VERSION}/coreutils-${UUTILS_VERSION}-x86_64-unknown-linux-musl.tar.gz"
-
-SUDO_RS_VERSION="0.2.15"
-SUDO_RS_SHA256="efcc91119e46e4d05d076732e433f0b0b3a2af954ff7f1b56643803ba6fffdc7"
 SUDO_RS_URL="https://github.com/trifectatechfoundation/sudo-rs/releases/download/v${SUDO_RS_VERSION}/sudo-${SUDO_RS_VERSION}.tar.gz"
 
-DEBIAN_SUITE="trixie"
-DEBIAN_MIRROR="https://deb.debian.org/debian"
-
-# Phase 4b network, trust and firmware stack. The versions are the exact
-# Debian 13 (trixie) packages used to produce the base; every source artifact
-# is pinned by SHA256 below.
-DBUS_VERSION="1.16.2-2"
-NETWORK_MANAGER_VERSION="1.52.1-1"
-IWD_VERSION="3.8-2"
-CA_CERTIFICATES_VERSION="20250419+deb13u1"
-LINUX_FIRMWARE_VERSION="20250410-2"
-NETWORK_STACK_VERSION="4b-r2"
+# Network, trust and firmware stack. Versions live in config/versions.env and
+# are pinned by SHA256 below.
 
 # name version pool-path sha256
 DEBIAN_PACKAGES=(
@@ -90,7 +77,7 @@ DEBIAN_PACKAGES=(
     "libudev1 257.13-1~deb13u1 pool/main/s/systemd/libudev1_257.13-1~deb13u1_amd64.deb 5d41c284f5a93b05bc7d648b61a02dd2bb9ff05b2261ad1a8b7d96044a0cfa88"
     "libsubid5 1:4.17.4-2 pool/main/s/shadow/libsubid5_4.17.4-2_amd64.deb 4d4faef8143c117a055a9041a7e99f8ba014c420a9b6e2fef5c693482581a204"
 
-    # Phase 4b: D-Bus system bus runtime.
+    # D-Bus system bus runtime.
     "dbus-bin ${DBUS_VERSION} pool/main/d/dbus/dbus-bin_${DBUS_VERSION}_amd64.deb a7c0785f89d3763bb83e2912237135a7d1c610e06f487c39b1d6408e88d46fb5"
     "dbus-daemon ${DBUS_VERSION} pool/main/d/dbus/dbus-daemon_${DBUS_VERSION}_amd64.deb c91558cbd019bd5ec3e9fde0084976d5f61977f4ef0a9ed1ff48fe3a129b91d4"
     "dbus ${DBUS_VERSION} pool/main/d/dbus/dbus_${DBUS_VERSION}_amd64.deb f5c47639614324dac9a4c0baf5081676f698f815dd846060952b1d2e6e50f274"
@@ -101,13 +88,13 @@ DEBIAN_PACKAGES=(
     "libgcrypt20 1.11.0-7+deb13u1 pool/main/libg/libgcrypt20/libgcrypt20_1.11.0-7+deb13u1_amd64.deb f0eb41f8cb40896e0822e9ab65611e8383c12b721c76c54764f744abb4a8c247"
     "libgpg-error0 1.51-4 pool/main/libg/libgpg-error/libgpg-error0_1.51-4_amd64.deb 22b95570fd41c113ef6f5651563b4d748292844baab1278a46eb940c1dec2322"
 
-    # Phase 4b: NetworkManager + iwd (the only network owners).
+    # NetworkManager + iwd (the only network owners).
     "network-manager ${NETWORK_MANAGER_VERSION} pool/main/n/network-manager/network-manager_${NETWORK_MANAGER_VERSION}_amd64.deb 1e1f7aab8916b1346d39c844688409184a589a9e7f8377f9932ad95ebb7aafea"
     "libnm0 ${NETWORK_MANAGER_VERSION} pool/main/n/network-manager/libnm0_${NETWORK_MANAGER_VERSION}_amd64.deb 6d394ef5bf05c82e10abc5a79c96f9aeb5719601212a9728b43c006e4d4ad146"
     "iwd ${IWD_VERSION} pool/main/i/iwd/iwd_${IWD_VERSION}_amd64.deb 3eb7927d5a0ec4ada17fb90fe06a46d512a53bd0269b2120d961fa57c3bc9053"
     "libell0 0.77-1 pool/main/e/ell/libell0_0.77-1_amd64.deb 8f1ca795337fe0c2990a34dca608b76a4c94db580cc7173d730f82bc14375af5"
 
-    # Phase 4b: runtime dependencies of D-Bus/NetworkManager/iwd.
+    # Runtime dependencies of D-Bus/NetworkManager/iwd.
     "libapparmor1 4.1.0-1 pool/main/a/apparmor/libapparmor1_4.1.0-1_amd64.deb 4158976c77038b93021967f425b4cc505df18c4f5e3f444732399e7ed4af4419"
     "libaudit-common 1:4.0.2-2+deb13u1 pool/main/a/audit/libaudit-common_4.0.2-2+deb13u1_all.deb b9d32e5ff04fd747aacb7d6b3ebbbbf734ddefb2f1695f0b1b2a4b5e51b1052e"
     "libbluetooth3 5.82-1.1 pool/main/b/bluez/libbluetooth3_5.82-1.1_amd64.deb 36e8ab3e964ae05d2c5282db8cf907f6e03dd5c98d70dfe9639a107eb791ff7e"
@@ -153,10 +140,10 @@ DEBIAN_PACKAGES=(
     "gcc-14-base 14.2.0-19 pool/main/g/gcc-14/gcc-14-base_14.2.0-19_amd64.deb 5b6825de4263824b78c4c51f6476414f3b4e89c2ab63e81dc8b9b5501e867cf6"
     "libatomic1 14.2.0-19 pool/main/g/gcc-14/libatomic1_14.2.0-19_amd64.deb 212b399aae2f7299203d261a57e49372e09565a9a5ea971905f94a3960366c05"
 
-    # Phase 4b: Mozilla trust store (the bundle is generated in assemble_artifacts).
+    # Mozilla trust store (the bundle is generated in assemble_artifacts).
     "ca-certificates ${CA_CERTIFICATES_VERSION} pool/main/c/ca-certificates/ca-certificates_${CA_CERTIFICATES_VERSION}_all.deb c10585ac22c7f617a73d394eea29ba71d0356f350ae973b19043d1b017f80f54"
 
-    # Phase 4b: essential linux-firmware blobs (Debian splits the upstream tree).
+    # Essential linux-firmware blobs (Debian splits the upstream tree).
     "firmware-linux-free 20241210-2 pool/main/f/firmware-free/firmware-linux-free_20241210-2_all.deb 0b7c194014d9344363c6be5fabbb808cf72a3099b4ba57ec3af2144c29f56db3"
     "firmware-iwlwifi ${LINUX_FIRMWARE_VERSION} pool/non-free-firmware/f/firmware-nonfree/firmware-iwlwifi_${LINUX_FIRMWARE_VERSION}_all.deb ec0e18c0214abb1402b244c41e8f6769ffb3f4d75486536c007c5bef95f08cf5"
     "firmware-realtek ${LINUX_FIRMWARE_VERSION} pool/non-free-firmware/f/firmware-nonfree/firmware-realtek_${LINUX_FIRMWARE_VERSION}_all.deb 925755a9b0891c7dc39bbb73d28ab8f7193d37303b5022e8bc9d458b9b4aaa4e"
@@ -171,7 +158,7 @@ DOWNLOAD_DIR="$CACHE_ROOT/downloads"
 ARTIFACT_DIR="$CACHE_DIR/artifacts"
 MANIFEST="$ARTIFACT_DIR/userland-base-manifest.json"
 
-BUILD_CONFIG_SIGNATURE="koma-4b-userland-base-r2"
+BUILD_CONFIG_SIGNATURE="koma-userland-base-r2"
 BUILD_CONFIG_SHA256="$(
     printf '%s\n' \
         "$BUILD_CONFIG_SIGNATURE" \
@@ -193,7 +180,7 @@ PRINT_ARTIFACTS=0
 usage() {
     echo "usage: $0 [--force] [--print-artifacts]"
     echo
-    echo "  Builds the Phase 4a/4b base userland from pinned upstream artifacts"
+    echo "  Builds the base userland from pinned upstream artifacts"
     echo "  into a versioned local cache."
     echo
     echo "  env: KOMA_USERLAND_CACHE (default build/cache/userland-base)"
@@ -506,9 +493,9 @@ assemble_artifacts() {
     rm -rf "$ARTIFACT_DIR" "$stage"
     mkdir -p "$resources/bin" "$resources/lib"
 
-    local entry name version pool_path sha archive destination
+    local entry pool_path sha archive destination
     for entry in "${DEBIAN_PACKAGES[@]}"; do
-        read -r name version pool_path sha <<<"$entry"
+        read -r _ _ pool_path sha <<<"$entry"
         destination="$DOWNLOAD_DIR/$(basename "$pool_path")"
         fetch_verified "$DEBIAN_MIRROR/$pool_path" "$sha" "$destination"
         dpkg-deb -x "$destination" "$stage"

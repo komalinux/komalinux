@@ -755,7 +755,12 @@ fn mount_space_root(space: &Path, new_root: &Path) -> Result<(), String> {
     let nested_storage = overlay_storage_relative("system/data/koma");
     let upper = ensure_space_storage(space, "upper", &nested_storage)?;
     let work = ensure_space_storage(space, "work", &nested_storage)?;
-    mount_overlay(&system_data_koma, &[isolated_lower.clone()], &upper, &work)?;
+    mount_overlay(
+        &system_data_koma,
+        std::slice::from_ref(&isolated_lower),
+        &upper,
+        &work,
+    )?;
     fs::remove_dir(&isolated_lower)
         .map_err(|error| format!("cannot hide isolated lower directory: {error}"))?;
 

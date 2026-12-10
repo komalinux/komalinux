@@ -41,15 +41,16 @@ if [[ ! -f "$OUTPUT_DIR/vmlinuz" || ! -f "$OUTPUT_DIR/modules.tar.zst" ]]; then
     exit 1
 fi
 
-echo "[INFO] building static komad, komasys and koma"
+echo "[INFO] building static komad, komasys, koma and koma-selftest"
 cd "$ROOT"
-cargo build --release --target x86_64-unknown-linux-musl -p komad -p komasys -p koma
+cargo build --release --target x86_64-unknown-linux-musl -p komad -p komasys -p koma -p koma-selftest
 
 KOMAD="$ROOT/target/x86_64-unknown-linux-musl/release/komad"
 KOMASYS="$ROOT/target/x86_64-unknown-linux-musl/release/komasys"
 KOMA="$ROOT/target/x86_64-unknown-linux-musl/release/koma"
+KOMA_SELFTEST="$ROOT/target/x86_64-unknown-linux-musl/release/koma-selftest"
 
-for binary in "$KOMAD" "$KOMASYS" "$KOMA"; do
+for binary in "$KOMAD" "$KOMASYS" "$KOMA" "$KOMA_SELFTEST"; do
     if readelf -l "$binary" 2>/dev/null | grep -q "INTERP"; then
         echo "[FAIL] dynamically linked Rust binary: $binary"
         exit 1
@@ -170,7 +171,8 @@ BIN_DIR="$INITRAMFS_DIR/linux/resources/bin"
 cp "$KOMAD" "$BIN_DIR/komad"
 cp "$KOMASYS" "$BIN_DIR/komasys"
 cp "$KOMA" "$BIN_DIR/koma"
-chmod 0755 "$BIN_DIR/komad" "$BIN_DIR/komasys" "$BIN_DIR/koma"
+cp "$KOMA_SELFTEST" "$BIN_DIR/koma-selftest"
+chmod 0755 "$BIN_DIR/komad" "$BIN_DIR/komasys" "$BIN_DIR/koma" "$BIN_DIR/koma-selftest"
 ln -sfn komad "$BIN_DIR/init"
 
 BUSYBOX_BIN="$(command -v busybox)"
@@ -301,7 +303,7 @@ exec /linux/resources/bin/komad
 EOF
 chmod 0755 "$INITRAMFS_DIR/init"
 
-for binary in systemd-udevd udevadm modprobe depmod lsmod; do
+for binary in koma-selftest systemd-udevd udevadm modprobe depmod lsmod; do
     [[ -x "$INITRAMFS_DIR/linux/resources/bin/$binary" ]] \
         || { echo "[FAIL] udev/kmod binary is missing: $binary"; exit 1; }
 done

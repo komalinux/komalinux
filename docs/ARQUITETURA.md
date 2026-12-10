@@ -138,13 +138,18 @@ outros:
 - `CONFIG_MODULE_SIG=y`, `CONFIG_MODULE_SIG_FORCE=y`,
   `CONFIG_MODULE_SIG_SHA512=y`;
 - suporte a zstd, OverlayFS, ext4, VFAT, virtio, e1000, ATA/PIIX;
-- `CONFIG_KEXEC`/`CONFIG_KEXEC_FILE`;
+- `CONFIG_KEXEC`/`CONFIG_KEXEC_FILE` como capacidade de recuperação e crash
+  dump; o antigo mecanismo de upgrade via kexec não faz parte do Koma;
 - suporte criptográfico exigido pela pilha de rede e pelos testes;
 - watchdog desabilitado.
 
 Cada build gera uma chave X.509 efêmera para assinar módulos e um par Ed25519
 para assinar o manifesto Schema v2. O manifesto contém hashes de `vmlinuz`,
 initramfs, certificado e arquivo de módulos, além da contagem total de módulos.
+
+O pipeline não impõe limite artificial de tamanho para `vmlinuz`. O teste de
+artefatos valida existência, hash, assinatura e config efetiva; o limite real de
+boot é o espaço da ESP e da raiz, não um número fixo no teste.
 
 ### 3.2. Artefatos por Build ID
 
@@ -211,6 +216,16 @@ permanecem graváveis.
 `/linux/resources/bin/komad`. Em `/linux/resources/bin/init` existe um symlink
 para ele.
 
+Os testes de integração vivem em um binário separado,
+`/linux/resources/bin/koma-selftest`. O `komad` apenas interpreta
+`koma.selftest=<suite>` no kernel command line e executa esse binário; o código
+de teste não faz parte do PID 1.
+
+A imagem de desenvolvimento/teste atual inclui esse binário. A imagem de
+produção não deve incluí-lo. Na próxima fase, o empacotamento Debian terá um
+pacote `koma-tests`, instalado apenas em imagens de teste/CI; o binário poderá
+ser movido para `/linux/resources/libexec/koma-selftest` nessa etapa.
+
 ### 4.2. Sequência de inicialização
 
 1. Monta `/proc`, `/sys`, `/dev` (devtmpfs) e `/run` (tmpfs).
@@ -224,8 +239,9 @@ para ele.
 8. Inicia a pilha de rede e a supervisão dos TTYs.
 9. Inicia o coletor de `dmesg` em `/system/data/logs/kernel/`.
 10. Publica o socket `/run/koma/komad.sock`.
-11. Em boot automatizado (`koma.selftest=`), executa o teste solicitado; caso
-    contrário, abre um shell serial de recuperação.
+11. Em boot automatizado (`koma.selftest=`), executa
+    `/linux/resources/bin/koma-selftest <suite>`; caso contrário, abre um shell
+    serial de recuperação.
 
 ### 4.3. Serviços supervisionados
 
@@ -436,17 +452,21 @@ para esse arquivo.
 | `scripts/build-kernel.sh` | baixa/compila o kernel, assina módulos, gera manifesto e catálogo |
 | `scripts/build-udev-kmod.sh` | empacota `kmod` e o subconjunto udev do systemd |
 | `scripts/build-userland-base.sh` | empacota uutils, sudo-rs, PAM/shadow, util-linux, e2fsprogs, dbus, iwd, NetworkManager, CA e firmware |
-| `scripts/build-initramfs.sh` | monta a árvore de userland, `/etc` e o initramfs |
+| `scripts/build-initramfs.sh` | monta a árvore de userland, `/etc`, os binários Rust e o initramfs |
+| `config/versions.env` | fonte única das versões fixadas de kernel, userland e rede |
 | `scripts/build-disk-image.sh` | monta a imagem GPT, ESP, raiz ext4 e menu GRUB |
 | `scripts/lib/grub-menu.sh` | renderiza o menu GRUB |
 | `scripts/lib/ovmf.sh` | localiza OVMF para QEMU |
+| `Dockerfile` | ambiente de desenvolvimento reproduzível para build e E2E |
+| `scripts/docker-dev.sh` | executa build, testes e imagens no container |
 
 ### 9.2. Testes
 
 | Teste | Cobertura |
 | --- | --- |
-| `cargo test --workspace` | unidade de `komad`, `komasys` e `koma` |
-| `tests/artifacts/run.sh <build-id>` | manifesto, assinaturas, módulos e config efetiva |
+| `cargo test --workspace` | unidade de `komad`, `komasys`, `koma` e `koma-selftest` |
+| `tests/artifacts/run.sh <build-dir>` | manifesto, assinaturas, módulos e config efetiva |
+| `tests/e2e/test-qemu-space.sh` | OverlayFS, namespaces, isolamento do host e bloqueio de space aninhado |
 | `tests/e2e/test-qemu-disk-boot.sh` | GPT, OVMF, GRUB, switch_root, montagens, persistência |
 | `tests/e2e/test-qemu-state.sh` | build ativa, builds instaladas, menu, escrita em `/linux`/`/system` |
 | `tests/e2e/test-qemu-udev.sh` | udev/kmod, bind de drivers, catálogo por Build ID |
@@ -454,7 +474,28 @@ para esse arquivo.
 | `tests/e2e/test-qemu-network.sh` | D-Bus, iwd, NetworkManager, DHCP, perfil persistente |
 
 Os testes E2E usam `koma.selftest=<suite>` no kernel command line e encerram a
-VM ao final.
+VM ao final. `tests/e2e/lib.sh` centraliza descoberta de build, OVMF, QEMU e
+asserções de log; `tests/run.sh` prepara a build e executa os suites em
+sequência.
+
+O ambiente recomendado é o container definido no `Dockerfile`:
+
+```bash
+./scripts/docker-dev.sh static
+./scripts/docker-dev.sh build
+./scripts/docker-dev.sh prepare <build-id>
+./scripts/docker-dev.sh disk <build-id>
+./scripts/docker-dev.sh e2e <build-id>
+```
+
+Para inspeção interativa, o QEMU pode continuar no host usando os artefatos
+gerados no container:
+
+```bash
+KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh <build-id>
+```
+
+Sem `/dev/kvm`, os E2E usam TCG.
 
 ---
 
@@ -516,10 +557,11 @@ Regras:
 ### 10.4. Ordem recomendada
 
 1. Empacotar `koma-base` e o kernel versionado.
-2. Integrar `apt`/`dpkg` e validar instalação, remoção e upgrade.
-3. Externalizar as definições de serviço do `komad`.
-4. Refinar o `komasys` (`start/stop/restart/logs/kernel/diag`).
-5. Construir ISO live, instalador e camadas superiores.
+2. Criar o pacote `koma-tests` e instalá-lo apenas em imagens de teste/CI.
+3. Integrar `apt`/`dpkg` e validar instalação, remoção e upgrade.
+4. Externalizar as definições de serviço do `komad`.
+5. Refinar o `komasys` (`start/stop/restart/logs/kernel/diag`).
+6. Construir ISO live, instalador e camadas superiores.
 
 ---
 

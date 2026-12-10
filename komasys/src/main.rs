@@ -155,6 +155,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn status_request_uses_the_protocol_shape() {
+        let request = serde_json::to_value(Request::Status).unwrap();
+        assert_eq!(request, serde_json::json!({"command": "status"}));
+    }
+
+    #[test]
+    fn status_response_is_decoded() {
+        let response: Response = serde_json::from_str(
+            r#"{"ok":true,"message":"status","status":{"build_id":"6.18.64-koma.1","installed_builds":["6.18.64-koma.1"],"modules":["ext4"]}}"#,
+        )
+        .unwrap();
+        assert!(response.ok);
+        let status = response.status.expect("status payload");
+        assert_eq!(status.build_id, "6.18.64-koma.1");
+        assert_eq!(status.installed_builds, vec!["6.18.64-koma.1"]);
+        assert_eq!(status.modules, vec!["ext4"]);
+    }
+
+    #[test]
+    fn error_response_does_not_require_a_status_payload() {
+        let response: Response =
+            serde_json::from_str(r#"{"ok":false,"message":"unknown command"}"#).unwrap();
+        assert!(!response.ok);
+        assert!(response.status.is_none());
+    }
+
+    #[test]
     fn minimal_commands_are_parsed_and_removed_commands_are_rejected() {
         assert_eq!(parse_cli(&["status".to_string()]), Cli::Status);
         assert_eq!(parse_cli(&["builds".to_string()]), Cli::Builds);
