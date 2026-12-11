@@ -20,16 +20,81 @@ If build-id is omitted, the newest complete build under build/output is used.
 EOF
 }
 
+run_release_naming_checks() {
+    echo "[INFO] release naming checks"
+    (
+        set -Eeuo pipefail
+        tmp="$(mktemp -d "${TMPDIR:-/tmp}/koma-release-name.XXXXXX")"
+        trap 'rm -rf "$tmp"' EXIT
+
+        write_env() {
+            printf 'KOMA_VERSION=%s\nKOMA_STAGE=%s\n' "$1" "$2" > "$tmp/release.env"
+        }
+
+        run_name() {
+            KOMA_RELEASE_ENV="$tmp/release.env" KOMA_DATE=20260102 \
+                "$ROOT/scripts/lib/release-name.sh"
+        }
+
+        expect_name() {
+            local expected="$1" got
+            got="$(run_name)"
+            if [[ "$got" != "$expected" ]]; then
+                echo "[FAIL] release name: expected '$expected', got '$got'" >&2
+                exit 1
+            fi
+        }
+
+        write_env 0.1 alpha
+        expect_name koma-0.1-alpha-20260102
+
+        write_env 0.2 rc2
+        expect_name koma-0.2-rc2-20260102
+
+        write_env 27 release
+        expect_name koma-27
+
+        # Same-day rebuilds must not overwrite the previous image.
+        write_env 0.1 alpha
+        mkdir -p "$tmp/out"
+        first="$(KOMA_RELEASE_ENV="$tmp/release.env" KOMA_DATE=20260102 \
+            "$ROOT/scripts/lib/release-name.sh" "$tmp/out" .img)"
+        [[ "$first" == "$tmp/out/koma-0.1-alpha-20260102.img" ]] \
+            || { echo "[FAIL] unexpected artifact path: $first" >&2; exit 1; }
+        : > "$first"
+        second="$(KOMA_RELEASE_ENV="$tmp/release.env" KOMA_DATE=20260102 \
+            "$ROOT/scripts/lib/release-name.sh" "$tmp/out" .img)"
+        [[ "$second" == "$tmp/out/koma-0.1-alpha-20260102-v2.img" ]] \
+            || { echo "[FAIL] unexpected collision path: $second" >&2; exit 1; }
+
+        write_env 0.1 nightly
+        if KOMA_RELEASE_ENV="$tmp/release.env" KOMA_DATE=20260102 \
+            "$ROOT/scripts/lib/release-name.sh" >/dev/null 2>&1; then
+            echo "[FAIL] invalid stage was accepted" >&2
+            exit 1
+        fi
+
+        if KOMA_RELEASE_ENV="$tmp/missing.env" KOMA_DATE=20260102 \
+            "$ROOT/scripts/lib/release-name.sh" >/dev/null 2>&1; then
+            echo "[FAIL] missing release env was accepted" >&2
+            exit 1
+        fi
+    )
+}
+
 run_static() {
     echo "[INFO] static checks"
+    run_release_naming_checks
     cargo fmt --all -- --check
     cargo check --workspace
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
-    bash -n scripts/*.sh scripts/lib/*.sh tests/artifacts/*.sh tests/e2e/*.sh tests/manual/*.sh tests/run.sh
+    bash -n scripts/*.sh scripts/lib/*.sh scripts/hooks/*.sh scripts/hooks/pre-commit/*.sh \
+        tests/artifacts/*.sh tests/e2e/*.sh tests/manual/*.sh tests/run.sh
     git diff --check
     if command -v shellcheck >/dev/null 2>&1; then
-        shellcheck -S warning scripts/*.sh scripts/lib/*.sh tests/artifacts/*.sh \
+        shellcheck -S warning scripts/*.sh scripts/lib/*.sh scripts/hooks/*.sh \
+            scripts/hooks/pre-commit/*.sh tests/artifacts/*.sh \
             tests/e2e/*.sh tests/manual/*.sh tests/run.sh
     else
         echo "[INFO] shellcheck not installed; skipping"

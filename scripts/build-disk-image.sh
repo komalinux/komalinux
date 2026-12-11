@@ -19,21 +19,20 @@ fi
 
 # shellcheck source=lib/grub-menu.sh
 source "$ROOT/scripts/lib/grub-menu.sh"
+# shellcheck source=lib/release-name.sh
+source "$ROOT/scripts/lib/release-name.sh"
 
 usage() {
-    echo "usage: $0 <build-id> [other-build-id ...]"
+    echo "usage: $0 [build-id] [other-build-id ...]"
     echo "  The first build is the default GRUB entry; every build is installed"
     echo "  under /system/data/koma/builds/ and listed in the boot menu."
-    echo "  env: KOMA_DISK_SIZE (default 9G), KOMA_DISK_IMAGE, KOMA_ESP_SIZE (default 512M)"
+    echo "  Without a build-id, the newest complete build under build/output is used."
+    echo "  env: KOMA_DISK_SIZE (default 9G), KOMA_ESP_SIZE (default 512M)"
+    echo "       KOMA_DISK_IMAGE (default: koma-<versao>-<estagio>-<data>.img in the build dir)"
     echo "       KOMA_DISK_MANIFEST, KOMA_GRUB_STUB_OUT, KOMA_GRUB_MENU_OUT"
     echo "       KOMA_GRUB_TIMEOUT (default 10), KOMA_GRUB_EXTRA_CMDLINE (appended to every entry)"
     echo "       KOMA_GRUB_DEFAULT_BUILD (default: first build; must be one of the installed builds)"
 }
-
-if [[ -z "$BUILD_ID" ]]; then
-    usage
-    exit 2
-fi
 
 if [[ "${BUILD_ID}" == "--help" || "${BUILD_ID}" == "-h" ]]; then
     usage
@@ -41,6 +40,26 @@ if [[ "${BUILD_ID}" == "--help" || "${BUILD_ID}" == "-h" ]]; then
 fi
 
 BUILD_ID_RE='^[0-9]+\.[0-9]+\.[0-9]+-koma\.[0-9]+$'
+if [[ -z "$BUILD_ID" ]]; then
+    BUILD_ID="$(
+        for build_dir in "$ROOT"/build/output/*; do
+            [[ -d "$build_dir" ]] || continue
+            candidate="${build_dir##*/}"
+            [[ "$candidate" =~ $BUILD_ID_RE ]] || continue
+            [[ -s "$build_dir/vmlinuz" ]] || continue
+            [[ -s "$build_dir/manifest.json" ]] || continue
+            [[ -s "$build_dir/modules.tar.zst" ]] || continue
+            [[ -s "$build_dir/signing_key.x509" ]] || continue
+            printf '%s\n' "$candidate"
+        done | sort -V | tail -n 1
+    )"
+    if [[ -z "$BUILD_ID" ]]; then
+        echo "[FAIL] no complete build found under build/output; run make build first" >&2
+        exit 2
+    fi
+    echo "[INFO] selected latest complete build: $BUILD_ID"
+fi
+
 if [[ ! "$BUILD_ID" =~ $BUILD_ID_RE ]]; then
     echo "[FAIL] invalid build ID: $BUILD_ID"
     exit 2
@@ -66,7 +85,19 @@ for command in sgdisk mkfs.vfat mke2fs mmd mcopy grub-mkstandalone grub-script-c
 done
 
 OUTPUT_DIR="$ROOT/build/output/$BUILD_ID"
-IMAGE="${KOMA_DISK_IMAGE:-$OUTPUT_DIR/koma-disk.img}"
+IMAGE_LINK=""
+if [[ -n "${KOMA_DISK_IMAGE:-}" ]]; then
+    IMAGE="$KOMA_DISK_IMAGE"
+else
+    [[ -f "$RELEASE_ENV" ]] || {
+        echo "[FAIL] release env not found: $RELEASE_ENV" >&2
+        exit 1
+    }
+    # shellcheck disable=SC1090
+    . "$RELEASE_ENV"
+    IMAGE="$(koma_release_artifact "$OUTPUT_DIR" .img)"
+    IMAGE_LINK="$OUTPUT_DIR/koma-disk.img"
+fi
 IMAGE_MANIFEST="${KOMA_DISK_MANIFEST:-$OUTPUT_DIR/koma-disk-manifest.json}"
 STUB_OUT="${KOMA_GRUB_STUB_OUT:-$OUTPUT_DIR/koma-grub-stub.cfg}"
 MENU_OUT="${KOMA_GRUB_MENU_OUT:-$OUTPUT_DIR/koma-grub-menu.cfg}"
@@ -600,6 +631,11 @@ with open(manifest_path, "w", encoding="utf-8") as handle:
     json.dump(manifest, handle, indent=2, sort_keys=True)
     handle.write("\n")
 PY
+
+if [[ -n "$IMAGE_LINK" ]]; then
+    ln -sfn "$(basename "$IMAGE")" "$IMAGE_LINK"
+    echo "[INFO] image link: $IMAGE_LINK -> $(basename "$IMAGE")"
+fi
 
 echo "[PASS] koma-disk-image $BUILD_ID"
 echo "[INFO] image: $IMAGE"

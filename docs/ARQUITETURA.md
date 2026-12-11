@@ -88,9 +88,9 @@ Symlinks de compatibilidade:
 /lib64  -> /linux/resources/lib   /boot  -> /linux/boot
 ```
 
-Nesta fase `/system/data` é o armazenamento persistente de estado, logs,
-caches e dados. A migração para um `/system/state` separado **não** faz parte da
-Fase 1; qualquer menção a esse caminho em documentos antigos é histórica.
+`/system/data` é o armazenamento persistente definitivo de estado, logs, caches
+e dados. Não existe `/system/state` e não há migração planejada; qualquer
+menção a esse caminho em documentos antigos é histórica.
 
 ### 2.1. `/linux`
 

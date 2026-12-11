@@ -42,8 +42,9 @@ ISO live, instalador e ambiente gráfico.
   upgrade/kexec;
 - scripts experimentais antigos.
 
-`/system/data` foi mantido exatamente como está implementado no código e nos
-testes. A migração para `/system/state` fica para uma fase futura.
+`/system/data` é o armazenamento persistente definitivo de estado, logs, caches
+e dados. Não existe `/system/state` nem migração planejada: o layout canônico é
+`/linux`, `/system` e `/home`.
 
 ---
 
@@ -119,6 +120,74 @@ initramfs e todos os E2E em sequência. Depois de alterar o `Dockerfile`, rode
 
 O container usa `/dev/kvm` quando disponível. Sem KVM, o QEMU cai para TCG,
 que funciona, mas é mais lento.
+
+### Atalhos com Make
+
+O `Makefile` na raiz agrupa o fluxo completo em poucos alvos. Por padrão ele usa
+o container de desenvolvimento; use `HOST=1` para rodar direto no host.
+
+```bash
+make check   # validação estática (fmt, check, clippy, test, shell)
+make build   # kernel + artefatos + initramfs + imagem GPT
+make prepare # recompila crates + initramfs, reaproveitando o kernel atual
+make disk    # refaz só a imagem GPT a partir da initramfs atual
+make rebuild # crates + initramfs + imagem GPT, sem rebuild do kernel
+make test    # suítes E2E no QEMU
+make run     # boot interativo no host (após make build ou make rebuild)
+make all     # check + build + test
+make hooks   # instala o pre-commit local em .git/hooks
+```
+
+Para alterações em `komad`, `komasys`, `koma` ou `koma-selftest`, use
+`make rebuild`: ele valida os artefatos, recompila os crates, recria a initramfs
+e a imagem GPT sem recompilar o kernel. Use `make build` apenas quando o kernel
+ou sua configuração mudarem. `make prepare` e `make disk` permitem executar
+apenas uma das etapas.
+
+`make release-name` imprime o nome-base da release configurada em
+`config/release.env`; use `OUT=build/output EXT=.img` para obter um caminho de
+artefato que não sobrescreve builds do mesmo dia.
+
+`make build` imprime o Build ID gerado e já valida os artefatos, prepara o
+initramfs e cria a imagem GPT. Sem `BUILD_ID`, `make test` e `make run` usam a
+última build completa em `build/output`. Para escolher uma build:
+
+```bash
+make test BUILD_ID=6.18.64-koma.2
+make run BUILD_ID=6.18.64-koma.2
+```
+
+### Versionamento e releases
+
+Os quatro crates (`koma`, `komad`, `komasys` e `koma-selftest`) mantêm versões
+SemVer independentes. O pre-commit chama `scripts/hooks/pre-commit.sh`, que
+executa em ordem alfabética os hooks de `scripts/hooks/pre-commit/`. Se o código
+de um crate mudar sem que a linha `version` do respectivo `Cargo.toml` esteja no
+staging, o hook incrementa o patch (ou usa a versão digitada no terminal). Sem
+`/dev/tty`, o incremento de patch é automático.
+
+```bash
+./scripts/install-hooks.sh   # ou: make hooks
+```
+
+`config/release.env` centraliza `KOMA_VERSION` e `KOMA_STAGE`. Os estágios
+aceitos são `alpha`, `beta`, `rc1`/`rc2`/... e `release`:
+
+```bash
+# koma-0.1-alpha-20261210
+./scripts/lib/release-name.sh
+# koma-0.1-alpha-20261210.img, sem sobrescrever builds do dia
+./scripts/lib/release-name.sh build/output .img
+# koma-0.1 (com KOMA_STAGE=release)
+make release-name
+```
+
+`make build` e `make disk` gravam a imagem como
+`build/output/<build-id>/koma-<versao>-<estagio>-<data>.img`, sem sobrescrever
+imagens anteriores do mesmo dia. O link estável `koma-disk.img` no diretório da
+build sempre aponta para a última imagem gerada; é esse caminho que
+`make run` e `tests/manual/run-qemu.sh` usam por padrão. Defina
+`KOMA_DISK_IMAGE` para escolher um destino próprio.
 
 ### QEMU manual no host
 
@@ -212,7 +281,7 @@ komad/          PID 1, supervisor, udev/rede/TTYs, logs, socket, koma space
 koma-selftest/  binário de testes de integração executado no guest
 komasys/        CLI administrativa sobre o socket
 koma/           koma space (OverlayFS + namespaces)
-config/         versões fixadas do kernel, userland e rede
+config/         versões fixadas do kernel/userland/rede e identidade de release
 src/kernel/     fragmento de configuração do kernel
 src/userland/   /etc construído na imagem (sem seed em runtime)
 scripts/        build do kernel, userland, initramfs e imagem

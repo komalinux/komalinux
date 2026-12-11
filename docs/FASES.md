@@ -70,8 +70,9 @@ modelo antigo do `komaos-lab`.
 
 ### 2.4. Decisões mantidas nesta fase
 
-- `/system/data` permanece exatamente como implementado no código e nos testes.
-  A migração para `/system/state` fica para uma fase futura.
+- `/system/data` é o armazenamento persistente definitivo de estado, logs,
+  caches e dados. Não existe `/system/state` nem migração planejada; o layout
+  `/linux` + `/system` é estável.
 - As definições de serviço do `komad` permanecem no Rust. Externalizá-las para
   arquivos de configuração é melhoria futura, não bloqueante.
 - O kernel versionado e o `koma-base` são especificados agora, mas

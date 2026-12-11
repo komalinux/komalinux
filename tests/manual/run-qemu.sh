@@ -93,7 +93,12 @@ if [[ "$PREBUILT" == "1" ]]; then
 else
     "$ROOT/scripts/build-initramfs.sh" "$BUILD_ID"
     if [[ "$MODE" == "disk" ]]; then
-        KOMA_DISK_IMAGE="$DISK_IMAGE" \
+        # Only forward KOMA_DISK_IMAGE when the user chose it; otherwise the
+        # build script picks the release name and refreshes the koma-disk.img
+        # link that DISK_IMAGE already points to.
+        if [[ -n "${KOMA_DISK_IMAGE:-}" ]]; then
+            export KOMA_DISK_IMAGE
+        fi
         KOMA_GRUB_TIMEOUT="${KOMA_GRUB_TIMEOUT:-15}" \
             "$ROOT/scripts/build-disk-image.sh" "$BUILD_ID"
     fi

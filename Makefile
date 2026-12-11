@@ -1,0 +1,101 @@
+# Koma OS — atalhos de desenvolvimento.
+#
+# Fluxo principal:
+#   make check   # validação estática (fmt, check, clippy, test, shell)
+#   make build   # kernel + artefatos + initramfs + imagem GPT
+#   make rebuild # recompila crates + initramfs + imagem (sem kernel)
+#   make test    # suítes E2E no QEMU
+#   make run     # boot interativo no host
+#   make all     # check + build + test
+#
+# Tudo roda no container de desenvolvimento por padrão.
+# Use HOST=1 para executar direto no host.
+# Sem BUILD_ID, os alvos usam a última build completa.
+
+SHELL := /bin/bash
+.SHELLFLAGS := -Eeuo pipefail -c
+.DEFAULT_GOAL := help
+
+BUILD_OUTPUT := build/output
+DOCKER := ./scripts/docker-dev.sh
+HOST ?= 0
+BUILD_ID ?=
+
+export KOMA_CONTAINER_ENGINE
+export KOMA_DEV_IMAGE
+export KOMA_DISK_IMAGE
+export KOMA_GRUB_TIMEOUT
+
+ifeq ($(HOST),1)
+  CARGO := cargo
+  do_check := ./tests/run.sh static
+  do_kernel := ./scripts/build-kernel.sh
+  do_artifacts := ./tests/run.sh artifacts
+  do_prepare := ./tests/run.sh prepare
+  do_disk := ./scripts/build-disk-image.sh
+  do_e2e := ./tests/run.sh e2e
+else
+  CARGO := $(DOCKER) run cargo
+  do_check := $(DOCKER) static
+  do_kernel := $(DOCKER) build
+  do_artifacts := $(DOCKER) artifacts
+  do_prepare := $(DOCKER) prepare
+  do_disk := $(DOCKER) disk
+  do_e2e := $(DOCKER) e2e
+endif
+
+.PHONY: help setup hooks release-name check build prepare disk rebuild test run all clean
+
+help: ## Mostra esta ajuda
+	@echo "Koma OS — comandos principais"
+	@echo
+	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@echo
+	@echo "  ambiente: HOST=$(HOST) (0=container, 1=nativo)  BUILD_ID=$(if $(BUILD_ID),$(BUILD_ID),última build completa)"
+	@echo "  nativo:   make HOST=1 <alvo>"
+
+setup: ## Reconstrói a imagem Docker (após mudar o Dockerfile)
+	$(DOCKER) image
+
+hooks: ## Instala os hooks locais do git (.git/hooks/pre-commit)
+	@./scripts/install-hooks.sh
+
+release-name: ## Nome da release atual (OUT=dir EXT=.img para artefato único)
+	@./scripts/lib/release-name.sh "$(OUT)" "$(EXT)"
+
+check: ## Validação estática completa
+	$(do_check)
+
+build: ## Kernel + artefatos + initramfs + imagem GPT
+	@build_id="$$( $(do_kernel) | tee /dev/stderr | sed -n 's/^\[PASS\] kernel-builder //p' | tail -n 1 )"; \
+	[ -n "$$build_id" ] || { echo "[FAIL] não foi possível obter o Build ID" >&2; exit 1; }; \
+	echo "[INFO] build: $$build_id"; \
+	$(do_artifacts) "$$build_id"; \
+	$(do_prepare) "$$build_id"; \
+	$(do_disk) "$$build_id"
+
+prepare: ## Recompila crates + initramfs, reaproveitando o kernel atual
+	$(do_prepare) $(if $(BUILD_ID),"$(BUILD_ID)")
+
+disk: ## Refaz só a imagem GPT a partir da initramfs atual
+	$(do_disk) $(if $(BUILD_ID),"$(BUILD_ID)")
+
+rebuild: ## Recompila crates + initramfs + imagem GPT (sem rebuild do kernel)
+	$(do_artifacts) $(if $(BUILD_ID),"$(BUILD_ID)")
+	$(do_prepare) $(if $(BUILD_ID),"$(BUILD_ID)")
+	$(do_disk) $(if $(BUILD_ID),"$(BUILD_ID)")
+
+test: ## Suítes E2E no QEMU (última build por padrão)
+	$(do_e2e) $(if $(BUILD_ID),"$(BUILD_ID)")
+
+run: ## Boot interativo no QEMU do host (requer make build)
+	KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --disk $(if $(BUILD_ID),"$(BUILD_ID)")
+
+all: ## Fluxo completo: check + build + test
+	$(MAKE) check
+	$(MAKE) build
+	$(MAKE) test
+
+clean: ## Remove artefatos de build e o target Rust
+	$(CARGO) clean
+	rm -rf "$(BUILD_OUTPUT)"
