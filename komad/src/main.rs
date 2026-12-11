@@ -1,11 +1,21 @@
+use koma_common::build::{
+    active_build_id, build_dir, discover_installed_builds, read_loaded_modules, StatePaths,
+};
+use koma_common::config::{adm_group_id, chown_config_path, config_named_id, is_definitive_root};
+use koma_common::logs::{LogPolicy, RotatingLog};
+use koma_common::mountinfo::{find_exact_mount_from, read_mount_entries, resolve_mount};
+use koma_common::proc::{process_pid_by_comm, tty_service_names, wait_for_dbus_name};
+use koma_common::tool::{cmdline_selftest, run_tool};
+use koma_common::{
+    power_off, resolve_effective_path, sha256, CONFIG_SYMLINK, DEFAULT_LOG_MAX_BYTES,
+    SERVICE_LOG_ROOT, SYSTEM_CONFIG_ROOT,
+};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::Shutdown;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{symlink, OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
@@ -16,27 +26,47 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use x509_parser::prelude::{parse_x509_pem, FromDer, ParsedExtension, X509Certificate};
 
-const DEFAULT_PATH: &str =
-    "/linux/resources/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 const LEGACY_MODULE_CERT: &str = "/linux/config/koma/signing_key.x509";
-const SYSTEM_CONFIG_ROOT: &str = "/system/config";
 const SYSTEM_DATA_ROOT: &str = "/system/data";
-const CONFIG_SYMLINK: &str = "/etc";
-
-const SERVICE_LOG_ROOT: &str = "/system/data/logs";
 const SERVICE_LOG_POLICY: &str = "/system/config/koma/logs.toml";
-const DEFAULT_LOG_MAX_BYTES: u64 = 1024 * 1024;
-const DEFAULT_LOG_RETENTION: usize = 3;
 const AGETTY_BINARY: &str = "/linux/resources/bin/agetty";
 const GETTY_BINARY: &str = "/linux/resources/bin/getty";
-const TTY_COUNT: usize = 6;
 
 const DBUS_DAEMON_BINARY: &str = "/linux/resources/bin/dbus-daemon";
-const DBUS_SEND_BINARY: &str = "/linux/resources/bin/dbus-send";
 const IWD_BINARY: &str = "/linux/resources/libexec/iwd";
 const NETWORK_MANAGER_BINARY: &str = "/linux/resources/bin/NetworkManager";
 const MACHINE_ID_FILE: &str = "/system/config/machine-id";
 const DBUS_MACHINE_ID_LINK: &str = "/system/data/lib/dbus/machine-id";
+
+type SharedLog = Arc<Mutex<RotatingLog>>;
+
+fn load_log_policy(path: &Path) -> LogPolicy {
+    match fs::read_to_string(path) {
+        Ok(contents) => match toml::from_str::<LogPolicy>(&contents) {
+            Ok(mut policy) => {
+                if policy.max_bytes == 0 {
+                    policy.max_bytes = DEFAULT_LOG_MAX_BYTES;
+                }
+                policy
+            }
+            Err(error) => {
+                println!(
+                    "[WARN] logs: invalid policy at {}: {error}; using defaults",
+                    path.display()
+                );
+                LogPolicy::default()
+            }
+        },
+        Err(error) if error.kind() == io::ErrorKind::NotFound => LogPolicy::default(),
+        Err(error) => {
+            println!(
+                "[WARN] logs: cannot read policy at {}: {error}; using defaults",
+                path.display()
+            );
+            LogPolicy::default()
+        }
+    }
+}
 
 static SUPERVISOR: OnceLock<Supervisor> = OnceLock::new();
 static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -65,72 +95,6 @@ struct StatusResponse {
 #[derive(Debug, Default)]
 struct DaemonState {
     paths: StatePaths,
-}
-
-#[derive(Debug, Clone)]
-struct StatePaths {
-    builds: PathBuf,
-}
-
-impl Default for StatePaths {
-    fn default() -> Self {
-        Self {
-            builds: PathBuf::from("/system/data/koma/builds"),
-        }
-    }
-}
-
-fn resolve_effective_path() -> String {
-    match std::env::var("PATH") {
-        Ok(val) if !val.trim().is_empty() => val,
-        _ => DEFAULT_PATH.to_string(),
-    }
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn validate_build_id_format(build_id: &str) -> Result<(), String> {
-    let Some((kernel_version, counter)) = build_id.rsplit_once("-koma.") else {
-        return Err(format!(
-            "invalid build ID {build_id}; expected <kernel-version>-koma.<counter>"
-        ));
-    };
-    if kernel_version.is_empty()
-        || !kernel_version
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || ".-_".contains(character))
-        || counter.is_empty()
-        || !counter.bytes().all(|byte| byte.is_ascii_digit())
-        || counter.parse::<u64>().is_err()
-        || counter == "0"
-    {
-        return Err(format!(
-            "invalid build ID {build_id}; expected <kernel-version>-koma.<counter>"
-        ));
-    }
-    Ok(())
-}
-
-fn cmdline_selftest() -> Option<String> {
-    let cmdline = fs::read_to_string("/proc/cmdline").unwrap_or_default();
-    parse_cmdline_selftest(&cmdline)
-}
-
-fn parse_cmdline_selftest(cmdline: &str) -> Option<String> {
-    cmdline
-        .split_whitespace()
-        .find_map(|argument| argument.strip_prefix("koma.selftest="))
-        .map(str::to_string)
-}
-
-fn power_off() -> ! {
-    println!("[INFO] powering off guest");
-    unsafe {
-        libc::reboot(libc::RB_POWER_OFF);
-    }
-    std::process::exit(0);
 }
 
 fn run_manual_shell() {
@@ -181,82 +145,6 @@ fn run_manual_shell() {
             println!("[FAIL] manual shell failed to spawn: {error}");
         }
     }
-}
-
-fn default_log_max_bytes() -> u64 {
-    DEFAULT_LOG_MAX_BYTES
-}
-
-fn default_log_retention() -> usize {
-    DEFAULT_LOG_RETENTION
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-struct LogPolicy {
-    #[serde(default = "default_log_max_bytes")]
-    max_bytes: u64,
-    #[serde(default = "default_log_retention")]
-    retention: usize,
-}
-
-impl Default for LogPolicy {
-    fn default() -> Self {
-        Self {
-            max_bytes: DEFAULT_LOG_MAX_BYTES,
-            retention: DEFAULT_LOG_RETENTION,
-        }
-    }
-}
-
-impl LogPolicy {
-    fn load(path: &Path) -> Self {
-        match fs::read_to_string(path) {
-            Ok(contents) => match toml::from_str::<Self>(&contents) {
-                Ok(mut policy) => {
-                    if policy.max_bytes == 0 {
-                        policy.max_bytes = DEFAULT_LOG_MAX_BYTES;
-                    }
-                    policy
-                }
-                Err(error) => {
-                    println!(
-                        "[WARN] logs: invalid policy at {}: {error}; using defaults",
-                        path.display()
-                    );
-                    Self::default()
-                }
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Self::default(),
-            Err(error) => {
-                println!(
-                    "[WARN] logs: cannot read policy at {}: {error}; using defaults",
-                    path.display()
-                );
-                Self::default()
-            }
-        }
-    }
-}
-
-fn adm_group_id() -> u32 {
-    match fs::read_to_string(Path::new(SYSTEM_CONFIG_ROOT).join("group")) {
-        Ok(contents) => contents
-            .lines()
-            .find_map(|line| {
-                let mut fields = line.split(':');
-                if fields.next() == Some("adm") {
-                    fields.nth(1).and_then(|value| value.parse::<u32>().ok())
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(0),
-        Err(_) => 0,
-    }
-}
-
-fn tty_service_names() -> Vec<String> {
-    (1..=TTY_COUNT).map(|index| format!("tty{index}")).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -313,159 +201,6 @@ fn sort_services_for_shutdown(services: &mut [(String, u32)]) {
     });
 }
 
-struct RotatingLog {
-    directory: PathBuf,
-    current: PathBuf,
-    file: fs::File,
-    max_bytes: u64,
-    retention: usize,
-    size: u64,
-}
-
-impl RotatingLog {
-    fn open(root: &Path, service: &str, policy: &LogPolicy, gid: u32) -> io::Result<Self> {
-        let directory = root.join(service);
-        fs::create_dir_all(&directory)?;
-        fs::set_permissions(&directory, fs::Permissions::from_mode(0o750))?;
-        chown_config_path(&directory, 0, gid)?;
-
-        let current = directory.join("current.log");
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o640)
-            .open(&current)?;
-        fs::set_permissions(&current, fs::Permissions::from_mode(0o640))?;
-        chown_config_path(&current, 0, gid)?;
-        let size = file.metadata()?.len();
-
-        let alias = root.join(format!("{service}.log"));
-        let target = Path::new(service).join("current.log");
-        match fs::symlink_metadata(&alias) {
-            Ok(metadata) if metadata.file_type().is_symlink() => {
-                if fs::read_link(&alias)? != target {
-                    fs::remove_file(&alias)?;
-                    symlink(&target, &alias)?;
-                }
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                symlink(&target, &alias)?;
-            }
-            Err(error) => return Err(error),
-        }
-
-        Ok(Self {
-            directory,
-            current,
-            file,
-            max_bytes: policy.max_bytes.max(1),
-            retention: policy.retention,
-            size,
-        })
-    }
-
-    fn rotated_path(&self, index: usize) -> PathBuf {
-        self.directory.join(format!("current.log.{index}"))
-    }
-
-    fn rotate(&mut self) -> io::Result<()> {
-        if self.retention == 0 {
-            fs::remove_file(&self.current)?;
-        } else {
-            let _ = fs::remove_file(self.rotated_path(self.retention));
-            for index in (1..self.retention).rev() {
-                match fs::rename(self.rotated_path(index), self.rotated_path(index + 1)) {
-                    Ok(()) => {}
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(error),
-                }
-            }
-            match fs::rename(&self.current, self.rotated_path(1)) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-
-        let gid = adm_group_id();
-        self.file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .mode(0o640)
-            .open(&self.current)?;
-        fs::set_permissions(&self.current, fs::Permissions::from_mode(0o640))?;
-        let _ = chown_config_path(&self.current, 0, gid);
-        self.size = 0;
-        Ok(())
-    }
-
-    fn write_all(&mut self, data: &[u8]) -> io::Result<()> {
-        if data.is_empty() {
-            return Ok(());
-        }
-        if self.size > 0 && self.size.saturating_add(data.len() as u64) > self.max_bytes {
-            self.rotate()?;
-        }
-        self.file.write_all(data)?;
-        self.size = self.size.saturating_add(data.len() as u64);
-        Ok(())
-    }
-}
-
-type SharedLog = Arc<Mutex<RotatingLog>>;
-
-fn process_comm(pid: u32) -> Option<String> {
-    fs::read_to_string(format!("/proc/{pid}/comm"))
-        .ok()
-        .map(|value| value.trim().to_string())
-}
-
-fn process_pid_by_comm(comm: &str) -> Option<u32> {
-    let entries = fs::read_dir("/proc").ok()?;
-    for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|value| value.parse::<u32>().ok())
-        else {
-            continue;
-        };
-        if process_comm(pid).as_deref() == Some(comm) {
-            return Some(pid);
-        }
-    }
-    None
-}
-
-fn dbus_name_owned(name: &str) -> bool {
-    std::process::Command::new(DBUS_SEND_BINARY)
-        .env("PATH", resolve_effective_path())
-        .args([
-            "--system",
-            "--print-reply",
-            "--reply-timeout=500",
-            "--dest=org.freedesktop.DBus",
-            "/org/freedesktop/DBus",
-            "org.freedesktop.DBus.GetNameOwner",
-        ])
-        .arg(format!("string:{name}"))
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false)
-}
-
-fn wait_for_dbus_name(name: &str, timeout_ms: u64) -> bool {
-    let attempts = (timeout_ms / 100).max(1);
-    for _ in 0..attempts {
-        if dbus_name_owned(name) {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    false
-}
-
 struct Supervisor {
     root: PathBuf,
     policy: LogPolicy,
@@ -486,7 +221,7 @@ impl Supervisor {
             .map_err(|error| format!("cannot chown {}: {error}", root.display()))?;
         Ok(Self {
             root,
-            policy: LogPolicy::load(Path::new(SERVICE_LOG_POLICY)),
+            policy: load_log_policy(Path::new(SERVICE_LOG_POLICY)),
             gid,
             logs: Mutex::new(HashMap::new()),
             children: Mutex::new(HashMap::new()),
@@ -928,94 +663,6 @@ fn start_shutdown_guard() {
     });
 }
 
-fn read_loaded_modules() -> Vec<String> {
-    if let Ok(content) = fs::read_to_string("/proc/modules") {
-        content
-            .lines()
-            .filter_map(|line| line.split_whitespace().next().map(str::to_string))
-            .collect()
-    } else {
-        Vec::new()
-    }
-}
-
-const EXT4_SUPER_MAGIC: i64 = 0xEF53;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MountEntry {
-    root: String,
-    mount_point: String,
-    options: String,
-    fs_type: String,
-    source: String,
-    super_options: String,
-}
-
-fn parse_mountinfo_line(line: &str) -> Option<MountEntry> {
-    let (left, right) = line.split_once(" - ")?;
-    let left_fields: Vec<&str> = left.split_whitespace().collect();
-    let right_fields: Vec<&str> = right.split_whitespace().collect();
-    if left_fields.len() < 6 || right_fields.len() < 3 {
-        return None;
-    }
-    Some(MountEntry {
-        root: left_fields[3].to_string(),
-        mount_point: left_fields[4].to_string(),
-        options: left_fields[5].to_string(),
-        fs_type: right_fields[0].to_string(),
-        source: right_fields[1].to_string(),
-        super_options: right_fields[2..].join(" "),
-    })
-}
-
-fn parse_mountinfo(contents: &str) -> Vec<MountEntry> {
-    contents.lines().filter_map(parse_mountinfo_line).collect()
-}
-
-fn resolve_mount_from(entries: &[MountEntry], path: &str) -> Option<MountEntry> {
-    entries
-        .iter()
-        .filter(|entry| {
-            path == entry.mount_point
-                || (path.starts_with(&entry.mount_point)
-                    && (entry.mount_point == "/"
-                        || path.as_bytes().get(entry.mount_point.len()) == Some(&b'/')))
-        })
-        .max_by_key(|entry| entry.mount_point.len())
-        .cloned()
-}
-
-fn find_exact_mount_from(entries: &[MountEntry], path: &str) -> Option<MountEntry> {
-    entries
-        .iter()
-        .rfind(|entry| entry.mount_point == path)
-        .cloned()
-}
-
-fn read_mount_entries() -> io::Result<Vec<MountEntry>> {
-    fs::read_to_string("/proc/self/mountinfo").map(|contents| parse_mountinfo(&contents))
-}
-
-fn resolve_mount(path: &str) -> Option<MountEntry> {
-    read_mount_entries()
-        .ok()
-        .and_then(|entries| resolve_mount_from(&entries, path))
-}
-
-fn chown_config_path(path: &Path, uid: u32, gid: u32) -> io::Result<()> {
-    if unsafe { libc::geteuid() } != 0 {
-        return Ok(());
-    }
-    let path_cstr = CString::new(path.as_os_str().as_bytes())
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let result = unsafe { libc::chown(path_cstr.as_ptr(), uid, gid) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 fn write_atomic_mode(path: &Path, contents: &[u8], mode: u32) -> Result<(), String> {
     let parent = path
         .parent()
@@ -1090,22 +737,6 @@ fn ensure_machine_id(path: &Path) -> Result<bool, String> {
     }
     write_atomic_mode(path, format!("{value}\n").as_bytes(), 0o444)?;
     Ok(true)
-}
-
-fn config_named_id(path: &str, name: &str) -> u32 {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|contents| {
-            contents.lines().find_map(|line| {
-                let mut fields = line.split(':');
-                if fields.next() == Some(name) {
-                    fields.nth(1).and_then(|value| value.parse::<u32>().ok())
-                } else {
-                    None
-                }
-            })
-        })
-        .unwrap_or(0)
 }
 
 fn ensure_network_state_directories() -> Result<(), String> {
@@ -1230,53 +861,12 @@ fn initialize_runtime_config() -> Result<(), String> {
     Ok(())
 }
 
-fn filesystem_magic(path: &str) -> io::Result<i64> {
-    let path_cstr =
-        CString::new(path).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let mut stat = std::mem::MaybeUninit::<libc::statfs>::zeroed();
-    let result = unsafe { libc::statfs(path_cstr.as_ptr(), stat.as_mut_ptr()) };
-    if result == 0 {
-        let stat = unsafe { stat.assume_init() };
-        #[allow(clippy::unnecessary_cast)]
-        let magic = stat.f_type as i64;
-        Ok(magic)
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
-fn is_definitive_root_magic(magic: i64) -> bool {
-    magic == EXT4_SUPER_MAGIC
-}
-
-fn is_definitive_root() -> bool {
-    filesystem_magic("/")
-        .map(is_definitive_root_magic)
-        .unwrap_or(false)
-}
-
 fn report_definitive_root_state() {
     if is_definitive_root() {
         println!("[INFO] komad: raiz definitiva ext4 detectada; switch_root não será repetido");
     } else {
         println!("[INFO] komad: raiz initramfs legada detectada; switch_root do estágio 1 foi preservado");
     }
-}
-
-fn run_tool(path: &str, args: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new(path)
-        .env("PATH", resolve_effective_path())
-        .args(args)
-        .output()
-        .map_err(|error| format!("cannot execute {path}: {error}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "{path} {} failed: {}",
-            args.join(" "),
-            String::from_utf8_lossy(&output.stderr).trim()
-        ));
-    }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
 
 fn wait_for_udev_control_socket() -> bool {
@@ -1457,21 +1047,6 @@ fn mount_pseudo_terminals() -> io::Result<()> {
     Ok(())
 }
 
-fn active_build_id() -> Result<String, String> {
-    let release = fs::read_to_string("/proc/sys/kernel/osrelease")
-        .map_err(|error| format!("cannot read /proc/sys/kernel/osrelease: {error}"))?;
-    let release = release.trim().to_string();
-    if release.is_empty() {
-        return Err("active build id is empty".to_string());
-    }
-    validate_build_id_format(&release)?;
-    Ok(release)
-}
-
-fn build_dir(paths: &StatePaths, build_id: &str) -> PathBuf {
-    paths.builds.join(build_id)
-}
-
 fn active_module_certificate(paths: &StatePaths, build_id: &str) -> PathBuf {
     // The running kernel carries the module-signing key for its own osrelease.
     // The per-build certificate must be validated against that key; the shared
@@ -1556,90 +1131,6 @@ fn parse_module_signing_certificate(pem_bytes: &[u8]) -> Result<Vec<u8>, String>
         return Err("module-signing certificate has an empty subject key identifier".to_string());
     }
     Ok(subject_key_id)
-}
-
-fn build_sort_key(build_id: &str) -> Option<(Vec<u64>, u64)> {
-    let (kernel_version, counter) = build_id.rsplit_once("-koma.")?;
-    let version = kernel_version
-        .split('.')
-        .map(str::parse::<u64>)
-        .collect::<Result<Vec<_>, _>>()
-        .ok()?;
-    let counter = counter.parse::<u64>().ok()?;
-    Some((version, counter))
-}
-
-fn sort_installed_builds(builds: &mut [String]) {
-    builds.sort_by(
-        |left, right| match (build_sort_key(left), build_sort_key(right)) {
-            (Some(left_key), Some(right_key)) => {
-                right_key.cmp(&left_key).then_with(|| right.cmp(left))
-            }
-            _ => right.cmp(left),
-        },
-    );
-}
-
-fn build_module_catalog_dir(build_path: &Path, build_id: &str) -> Option<PathBuf> {
-    // Build caches extracted by build-disk-image.sh and komad keep the catalog
-    // flat under modules/; older layouts may nest it under modules/<build_id>/.
-    let candidates = [
-        build_path.join("modules"),
-        build_path.join("modules").join(build_id),
-    ];
-    candidates
-        .into_iter()
-        .find(|candidate| candidate.join("modules.dep").is_file())
-}
-
-fn is_installed_build_dir(path: &Path) -> bool {
-    let Ok(metadata) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !metadata.is_dir() {
-        return false;
-    }
-    let Some(build_id) = path.file_name().and_then(|name| name.to_str()) else {
-        return false;
-    };
-    if [
-        "vmlinuz",
-        "initramfs.cpio",
-        "manifest.json",
-        "manifest.sig",
-        "signing_key.x509",
-    ]
-    .iter()
-    .any(|name| !path.join(name).is_file())
-    {
-        return false;
-    }
-    build_module_catalog_dir(path, build_id).is_some()
-}
-
-fn discover_installed_builds(paths: &StatePaths) -> Result<Vec<String>, String> {
-    let entries = match fs::read_dir(&paths.builds) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(format!(
-                "cannot scan installed builds in {}: {error}",
-                paths.builds.display()
-            ))
-        }
-    };
-    let mut builds = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if validate_build_id_format(&name).is_err() {
-            continue;
-        }
-        if is_installed_build_dir(&entry.path()) {
-            builds.push(name);
-        }
-    }
-    sort_installed_builds(&mut builds);
-    Ok(builds)
 }
 
 fn handle_request(daemon: &mut DaemonState, request: Request) -> Response {
@@ -1812,6 +1303,9 @@ fn main() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use koma_common::build::validate_build_id_format;
+    use koma_common::mountinfo::{parse_mountinfo, resolve_mount_from};
+    use koma_common::tool::parse_cmdline_selftest;
     use std::os::unix::fs::PermissionsExt;
 
     fn temp_root(name: &str) -> PathBuf {
@@ -1907,15 +1401,15 @@ mod tests {
     fn log_policy_defaults_and_overrides_are_loaded() {
         let root = temp_root("log-policy");
         let path = root.join("logs.toml");
-        assert_eq!(LogPolicy::load(&path).max_bytes, DEFAULT_LOG_MAX_BYTES);
+        assert_eq!(load_log_policy(&path).max_bytes, DEFAULT_LOG_MAX_BYTES);
 
         fs::write(&path, "max_bytes = 4096\nretention = 7\n").unwrap();
-        let policy = LogPolicy::load(&path);
+        let policy = load_log_policy(&path);
         assert_eq!(policy.max_bytes, 4096);
         assert_eq!(policy.retention, 7);
 
         fs::write(&path, "max_bytes = 0\nretention = 0\n").unwrap();
-        let policy = LogPolicy::load(&path);
+        let policy = load_log_policy(&path);
         assert_eq!(policy.max_bytes, DEFAULT_LOG_MAX_BYTES);
         assert_eq!(policy.retention, 0);
         fs::remove_dir_all(root).unwrap();

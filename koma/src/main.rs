@@ -18,6 +18,16 @@ pub struct SpaceMetadata {
     pub layers: Vec<String>,
 }
 
+impl SpaceMetadata {
+    fn new(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            created_at: chrono_like_now(),
+            layers: Vec::new(),
+        }
+    }
+}
+
 fn spaces_base_dir() -> PathBuf {
     spaces_base_dir_from_override(std::env::var_os("KOMA_SPACES_DIR"))
 }
@@ -142,11 +152,7 @@ fn create_space(name: &str) -> Result<PathBuf, String> {
     fs::create_dir_all(&upper).map_err(|e| format!("falha ao criar upperdir: {e}"))?;
     fs::create_dir_all(&work).map_err(|e| format!("falha ao criar workdir: {e}"))?;
 
-    let meta = SpaceMetadata {
-        name: name.to_string(),
-        created_at: chrono_like_now(),
-        layers: Vec::new(),
-    };
+    let meta = SpaceMetadata::new(name);
     let meta_json = serde_json::to_string_pretty(&meta)
         .map_err(|e| format!("falha ao serializar metadata: {e}"))?;
     fs::write(target.join("metadata.json"), meta_json)
@@ -259,19 +265,10 @@ fn add_layer_to_space(name: &str, layer_path: &str) -> Result<(), String> {
         return Err(format!("space '{name}' não existe"));
     }
     let meta_file = target.join("metadata.json");
-    let mut meta = if let Ok(content) = fs::read_to_string(&meta_file) {
-        serde_json::from_str::<SpaceMetadata>(&content).unwrap_or(SpaceMetadata {
-            name: name.to_string(),
-            created_at: chrono_like_now(),
-            layers: Vec::new(),
-        })
-    } else {
-        SpaceMetadata {
-            name: name.to_string(),
-            created_at: chrono_like_now(),
-            layers: Vec::new(),
-        }
-    };
+    let mut meta = fs::read_to_string(&meta_file)
+        .ok()
+        .and_then(|content| serde_json::from_str::<SpaceMetadata>(&content).ok())
+        .unwrap_or_else(|| SpaceMetadata::new(name));
     let layer_str = abs_path.to_string_lossy().to_string();
     if !meta.layers.contains(&layer_str) {
         meta.layers.push(layer_str);

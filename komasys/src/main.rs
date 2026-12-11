@@ -75,17 +75,12 @@ fn send_request(request: &Request) -> Response {
             }
         }
     }
-    let mut stream = match stream {
-        Some(stream) => stream,
-        None => {
-            eprintln!(
-                "cannot connect to {SOCKET_PATH}: {}",
-                last_error
-                    .map(|e| e.to_string())
-                    .unwrap_or_else(|| "unknown error".to_string())
-            );
-            std::process::exit(1);
-        }
+    let Some(mut stream) = stream else {
+        eprintln!(
+            "cannot connect to {SOCKET_PATH}: {}",
+            last_error.map_or_else(|| "unknown error".to_string(), |e| e.to_string())
+        );
+        std::process::exit(1);
     };
 
     let mut payload = match serde_json::to_vec(request) {
