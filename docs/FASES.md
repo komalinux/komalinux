@@ -194,25 +194,40 @@ validar metadados e conteúdo com `dpkg-deb -I` e `dpkg-deb -c`.
 
 ### 3.2. Fase 2B — Pacotes de Sistema (`koma-base` e `koma-kernel`)
 
-Criar o pacote `koma-base_<ver>-1_all.deb`:
+Criar o pacote `koma-base_0.1~alpha-1_all.deb` com a identidade e as políticas
+do sistema:
 
-- `/etc/os-release` (com `ID=koma`, `VERSION_ID` e `PRETTY_NAME` derivados de
-  `config/release.env`) e `/etc/issue`;
-- scripts mantenedores (`preinst`/`postrm`) configurando `dpkg-divert` para
-  assumir posse segura dos arquivos sobre `base-files` do Debian;
+- `/etc/os-release` (`ID=koma`, `VERSION_ID` e `PRETTY_NAME` derivados de
+  `config/release.env`) e `/etc/issue` exibindo a versão humana `0.1-alpha`;
+- scripts mantenedores (`preinst`/`postrm`) com `dpkg-divert` idempotente para
+  assumir `/etc/os-release` e `/etc/issue` sobre `base-files` do Debian;
 - `/etc/apt/preferences.d/koma-pins` bloqueando (`Pin-Priority: -1`)
   `systemd`, `systemd-sysv` e `libpam-systemd`;
-- configuração inicial de fontes APT no formato `deb822`
-  (`/etc/apt/sources.list.d/debian.sources` e `koma.sources`).
+- fontes APT em deb822: `/etc/apt/sources.list.d/debian.sources` e
+  `/etc/apt/sources.list.d/koma.sources` (este com `Enabled: no` na 2B, até o
+  repositório local da 2C existir).
 
-Criar o empacotamento do kernel
-(`koma-kernel-<KERNEL_VERSION>_<KERNEL_VERSION>-1_amd64.deb` + metapacote
-`koma-kernel`) usando o `KERNEL_VERSION` de `config/versions.env` e os módulos
-assinados, garantindo instalação lado a lado sem remover o kernel ativo nem
-entradas anteriores no GRUB (`uname` reflete o kernel empacotado).
+A forma `0.1~alpha-1` aparece somente no campo `Version:` do
+`DEBIAN/control`; nomes de release, `/etc/os-release` e `/etc/issue` continuam
+usando `0.1-alpha`. A distribuição permanece em `0.1` durante a 2B; o
+`KOMA_VERSION=0.2` só entra no marco `0.2-alpha` ao final da 2C.
 
-**Critério de aceite 2B:** gerar `koma-base` e `koma-kernel-*` e validar
-metadados e maintainer scripts com `dpkg-deb -I` e `dpkg-deb -e`.
+Criar o pacote versionado `koma-kernel-6.18.64-koma.<N>_6.18.64-koma.<N>-1_amd64.deb`
+(com o Build ID completo) e o metapacote `koma-kernel`, usando os artefatos
+assinados de `build/output/<build-id>`:
+
+- payload imutável em `/linux/boot/kernel/<build-id>/` (`vmlinuz`, initramfs,
+  manifesto e certificado);
+- módulos `.ko.zst` em `/linux/resources/lib/modules/<build-id>/`;
+- helper `/linux/resources/bin/koma-grub-menu` para renderizar o menu;
+- `postinst` que publica o estado ativo em
+  `/system/data/koma/builds/<build-id>/` e regenera
+  `/system/data/koma/boot/grub.cfg` sem remover builds anteriores. O `komad`
+  não gerencia o GRUB.
+
+**Critério de aceite 2B:** gerar `koma-base` e `koma-kernel-*`, validar
+metadados e maintainer scripts com `dpkg-deb -I` e `dpkg-deb -e`, e confirmar
+que o payload usa `/linux`/`/system` (nada de kernel em `/var` ou `/etc`).
 
 ### 3.3. Fase 2C — Montagem da Imagem via `apt`/`dpkg` e Testes E2E Locais (Marco `0.2-alpha`)
 

@@ -50,7 +50,7 @@ Regras:
   Dividido em quatro subfases.
 * **Critérios de saída:**
   * [x] **2A:** `.deb` de `komad`, `koma`, `komasys` e `koma-tests` gerados com versão SemVer + revisão automática (`-1`, `-2`, ...) e validados com `dpkg-deb -I`/`-c`.
-  * [ ] **2B:** `koma-base` (os-release, issue, fontes, pinos, `dpkg-divert` sobre `base-files`) e `koma-kernel-*` + metapacote `koma-kernel` validados com `dpkg-deb -I`/`-e`.
+  * [ ] **2B:** `koma-base` (os-release/issue `0.1-alpha`, fontes deb822 com `koma.sources` desabilitado, pinos e `dpkg-divert` idempotente sobre `base-files`) e `koma-kernel-6.18.64-koma.<N>` (payload em `/linux/boot/kernel/<build-id>/`, helper `koma-grub-menu` e estado em `/system/data/koma/builds/`) + metapacote `koma-kernel`, validados com `dpkg-deb -I`/`-e`.
   * [ ] **2C:** repositório APT local e imagem `koma-0.2-alpha-YYYYMMDD.img` montada via `apt`/`dpkg`, com `KOMA_VERSION=0.2`.
   * [ ] **2C:** `apt install`, `apt remove`, `apt upgrade` e `dpkg --verify` preservando os symlinks da raiz e sem puxar `systemd`.
   * [ ] **2D:** chave GPG oficial, `.deb` no GitHub Releases, metadados no GitHub Pages e `apt update`/`apt upgrade` reais em QEMU com rede.

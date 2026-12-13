@@ -239,6 +239,11 @@ build sempre aponta para a última imagem gerada; é esse caminho que
 `make run` e `tests/manual/run-qemu.sh` usam por padrão. Defina
 `KOMA_DISK_IMAGE` para escolher um destino próprio.
 
+`make rebuild` não altera `KOMA_VERSION` nem cria novo Build ID de kernel: ele
+reaproveita o kernel atual, recompila os crates e regenera initramfs e imagem
+com a data do dia (`koma-0.1-alpha-YYYYMMDD.img`, com sufixo `-vN` em caso de
+colisão). Para um novo Build ID de kernel, use `make build`.
+
 ### QEMU manual no host
 
 Para testes manuais e inspeção do Koma, o QEMU pode rodar no host usando os

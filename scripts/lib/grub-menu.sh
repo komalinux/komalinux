@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Shared GRUB menu renderer for the Koma OS disk image.
+# Shared GRUB menu renderer for the Koma OS disk image and kernel packages.
 #
-# The runtime komad renderer emits the same structure from the builds that are
-# installed under /system/data/koma/builds/. Keep both implementations aligned.
+# The koma-kernel postinst calls the same renderer to emit this structure from
+# the builds published under /system/data/koma/builds/. The komad does not
+# manage GRUB. Keep both callers aligned.
 
 koma_render_grub_menu() {
     local default_build="$1"

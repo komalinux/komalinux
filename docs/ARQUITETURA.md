@@ -100,8 +100,9 @@ as regras `udev` e a configuração de fábrica.
 
 Subdiretórios relevantes:
 
-- `/linux/boot`: `vmlinuz`, `initramfs.cpio`, `grub-stub.cfg` e o ponto de
-  montagem da ESP em `/linux/boot/efi`.
+- `/linux/boot`: `vmlinuz`, `initramfs.cpio`, `grub-stub.cfg`, o ponto de
+  montagem da ESP em `/linux/boot/efi` e, a partir da Fase 2B, o payload
+  imutável de cada kernel empacotado em `/linux/boot/kernel/<build-id>/`.
 - `/linux/resources`: árvore equivalente a `/usr` (`bin`, `lib`, `libexec`,
   `share`).
 - `/linux/config/udev`: `udev.conf`, `rules.d` e helpers.
@@ -506,19 +507,33 @@ Esta seção é **especificação**, não implementação atual.
 
 ### 10.1. `koma-base`
 
-Pacote Debian que mantém a identidade e as políticas do Koma:
+Pacote Debian (`Architecture: all`) que mantém a identidade e as políticas do
+Koma:
 
-- `/etc/os-release` e `/etc/issue` do Koma;
+- `/etc/os-release` e `/etc/issue` com a versão humana `0.1-alpha` (derivada de
+  `KOMA_VERSION` e `KOMA_STAGE`);
 - fontes `apt` do repositório Koma e pinos;
 - prioridade superior do repositório Koma;
-- `dpkg-divert` para impedir que `base-files` sobrescreva a identidade;
+- `dpkg-divert` idempotente em `preinst`/`postrm` para impedir que `base-files`
+  sobrescreva `/etc/os-release` e `/etc/issue`;
 - `Provides` apropriados e bloqueio de `systemd`, `systemd-sysv` e
-  `libpam-systemd` por pin `-1`;
+  `libpam-systemd` por pin `-1` em `/etc/apt/preferences.d/koma-pins`;
 - dependências mínimas do userland e do kernel.
+
+O campo `Version:` do `DEBIAN/control` usa a forma Debian
+`0.1~alpha-1` (com `~` para ordenação correta no `apt`) apenas para a
+comparação de versões; nomes de release, `/etc/os-release`, `/etc/issue` e
+mensagens para humanos continuam usando `0.1-alpha`.
+
+As fontes APT usam o formato deb822 em `/etc/apt/sources.list.d/`:
+`debian.sources` para `DEBIAN_SUITE` e `koma.sources` para o repositório Koma.
+Na Fase 2B, `koma.sources` é criado desabilitado (`Enabled: no`) até o
+repositório local da Fase 2C existir.
 
 ### 10.2. Kernel versionado e metapacote
 
-Cada build deve virar um pacote versionado no estilo Debian/Ubuntu:
+Cada build deve virar um pacote versionado no estilo Debian/Ubuntu, com o Build
+ID completo no nome e na versão:
 
 ```text
 koma-kernel-6.18.64-koma.15
@@ -526,13 +541,19 @@ koma-kernel-6.18.64-koma.16
 koma-kernel                 # metapacote que depende da versão mais recente
 ```
 
-Conteúdo do pacote versionado:
+Conteúdo do pacote versionado, seguindo estritamente `/linux` e `/system`:
 
-- `vmlinuz`, initramfs e módulos `.ko.zst` da build;
-- certificado de assinatura e manifesto;
-- metadados de versão coerentes com o Build ID;
-- scripts de pós-instalação que atualizam o menu do GRUB sem tocar em builds
-  antigas.
+```text
+/linux/boot/kernel/<build-id>/     vmlinuz, initramfs e manifesto assinado
+/linux/resources/lib/modules/<build-id>/   módulos .ko.zst assinados
+/linux/resources/bin/koma-grub-menu        helper de renderização do menu
+```
+
+O `postinst` do `koma-kernel-*` publica o estado ativo em
+`/system/data/koma/builds/<build-id>/` e regenera
+`/system/data/koma/boot/grub.cfg` chamando `/linux/resources/bin/koma-grub-menu`.
+O `komad` não gerencia o GRUB nesta fase; o menu é responsabilidade do
+empacotamento.
 
 O metapacote `koma-kernel` acompanha a política de atualização: instalar ou
 remover a dependência move o kernel padrão, enquanto builds antigas continuam
@@ -551,6 +572,9 @@ Regras:
 - `/etc -> /system/config`, `/var -> /system/data`, `/var/run -> /run` e
   `/usr -> /linux/resources` precisam estar estáveis antes da primeira
   instalação;
+- em `/etc` entram apenas arquivos exigidos pelo `apt`/userland (`os-release`,
+  `issue`, `preferences.d` e `sources.list.d`); payload de kernel e helpers
+  ficam sob `/linux`;
 - `koma-base` deve ser instalado cedo na construção da imagem;
 - o kernel ativo não pode ser removido por uma atualização;
 - `komasys` não instala pacotes; ele apenas consulta estado e controla serviços
