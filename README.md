@@ -4,13 +4,53 @@ Koma OS é uma distribuição Linux com **kernel próprio**, **`komad` como PID 
 e organização canônica em `/linux` (base do sistema), `/system` (configuração,
 estado e dados) e `/home` (usuários).
 
-Este repositório (`komalinux`) concluiu a **Fase 1 — Migração limpa e base
-funcional mínima** e prepara a **Fase 2 — Integração Debian (`apt`/`dpkg`),
-`koma-base` e repositório de pacotes**. A base atual compila o kernel, monta o
-userland e a imagem GPT, inicia no QEMU e valida o fluxo completo.
+> **Estágio atual:** `0.1-alpha`. A **Fase 1** e a **Fase 2A** (pacotes `.deb`
+> dos binários Rust) estão concluídas. O próximo passo é a **Fase 2B**
+> (`koma-base` e `koma-kernel`). Ainda não há instalador, ISO live ou ambiente
+> gráfico, e este repositório não distribui imagens ou pacotes prontos.
+
+Este repositório (`komalinux`) compila o kernel, monta o userland e a imagem
+GPT, inicia no QEMU e valida o fluxo completo com `komad` como PID 1.
 
 > **Especificação:** [docs/ARQUITETURA.md](docs/ARQUITETURA.md)  
 > **Fases e próximos passos:** [docs/FASES.md](docs/FASES.md)
+
+---
+
+## Começando
+
+Pré-requisitos: Docker ou Podman. O build do kernel, do userland e da imagem
+GPT ocupa vários gigabytes em `build/` e `target/`; reserve espaço em disco
+antes do primeiro build.
+
+```bash
+git clone https://github.com/komalinux/komalinux.git
+cd komalinux
+./scripts/docker-dev.sh image   # constrói o ambiente de desenvolvimento
+./scripts/docker-dev.sh static  # fmt, check, clippy, test, bash -n, shellcheck
+./scripts/docker-dev.sh build   # kernel + initramfs + imagem GPT; imprime o Build ID
+```
+
+Use o Build ID impresso pelo build (por exemplo `6.18.64-koma.1`) para preparar,
+gerar a imagem e rodar os testes E2E:
+
+```bash
+BUILD_ID=6.18.64-koma.1
+./scripts/docker-dev.sh prepare "$BUILD_ID"
+./scripts/docker-dev.sh disk "$BUILD_ID"
+./scripts/docker-dev.sh e2e "$BUILD_ID"
+```
+
+Para inspecionar o sistema no host, o QEMU pode reutilizar os artefatos gerados
+no container:
+
+```bash
+KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh "$BUILD_ID"
+```
+
+> **Não há `.img`, `.deb`, ISO ou instalador para download público nesta
+> etapa.** Todos os artefatos são gerados localmente pelos scripts acima; o
+> repositório remoto (GitHub Pages/Releases) entra apenas na Fase 2D.
 
 ---
 
@@ -27,13 +67,14 @@ userland e a imagem GPT, inicia no QEMU e valida o fluxo completo.
 | CLI | `komasys status` e `komasys builds` |
 | Isolamento | `koma space` com OverlayFS e namespaces |
 | Testes | `koma-selftest` + suites QEMU via `tests/run.sh` |
+| Pacotes `.deb` | `komad`, `koma`, `komasys`, `koma-tests` via `make deb` (Fase 2A) |
 | Imagem | GPT `KOMA-ESP` (FAT32) + `KOMA-ROOT` (ext4), OVMF/GRUB2 |
 | `/etc` | construído na imagem a partir de `src/userland/etc` |
 
-Ainda **não** fazem parte do estado atual: `apt`/`dpkg` operando na imagem,
-`koma-base`, kernel `.deb`, definições de serviço externalizadas, `komasys` com
-controle de serviços (`start`/`stop`/`restart`), ISO live, instalador e
-ambiente gráfico.
+Ainda **não** fazem parte do estado atual: `koma-base` e `koma-kernel` (Fase 2B),
+imagem montada via `apt`/`dpkg` (Fase 2C), definições de serviço externalizadas,
+`komasys` com controle de serviços (`start`/`stop`/`restart`), ISO live,
+instalador e ambiente gráfico.
 
 ### O que foi descartado do repositório antigo
 

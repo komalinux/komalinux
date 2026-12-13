@@ -12,12 +12,14 @@
 # Resolve paths from this file, not from $0, so sourcing the library does not
 # depend on (or clobber) the caller's ROOT.
 if [ -n "${BASH_VERSION:-}" ]; then
+    # BASH_SOURCE only exists when the file is sourced by bash.
+    # shellcheck disable=SC3028,SC3054
     _KOMA_RELEASE_SOURCE="${BASH_SOURCE[0]}"
 else
     _KOMA_RELEASE_SOURCE="$0"
 fi
-_KOMA_RELEASE_DIR="$(CDPATH= cd -- "$(dirname -- "$_KOMA_RELEASE_SOURCE")" && pwd)"
-_KOMA_RELEASE_ROOT="$(CDPATH= cd -- "$_KOMA_RELEASE_DIR/../.." && pwd)"
+_KOMA_RELEASE_DIR="$(CDPATH='' cd -- "$(dirname -- "$_KOMA_RELEASE_SOURCE")" && pwd)"
+_KOMA_RELEASE_ROOT="$(CDPATH='' cd -- "$_KOMA_RELEASE_DIR/../.." && pwd)"
 RELEASE_ENV="${KOMA_RELEASE_ENV:-$_KOMA_RELEASE_ROOT/config/release.env}"
 
 koma_release_name() {

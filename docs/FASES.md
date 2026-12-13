@@ -333,5 +333,5 @@ instalando pacotes reais pela internet.
 
 - [ARQUITETURA](ARQUITETURA.md) — especificação técnica atual e modelo alvo de
   empacotamento.
-- `../komaos-lab` — referência histórica somente leitura; não é fonte de
-  verdade deste repositório.
+- Repositório histórico `komaos-lab` — referência de migração somente leitura;
+  não é fonte de verdade deste repositório.

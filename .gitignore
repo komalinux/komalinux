@@ -1,9 +1,13 @@
+# Build outputs e caches locais
 /build/
-target/
+/target/
 **/target/
-*.log
 __pycache__/
 *.py[cod]
+.pytest_cache/
+.cache/
+
+# Artefatos de kernel, initramfs e toolchain
 *.ko
 *.ko.zst
 *.o
@@ -16,8 +20,35 @@ modules.order
 *.cmd
 vmlinuz*
 initramfs*
-*.iso
+*.cpio
+*.cpio.*
+*.tar.zst
+
+# Imagens e instaladores (gerados localmente, não versionados)
 *.img
+*.iso
 *.qcow2
+*.deb
+*.udeb
+
+# Chaves e credenciais locais
+*.pem
+*.key
+*.p12
+*.pfx
+*.csr
+id_rsa*
+id_ed25519*
+.env
+.env.*
+
+# Sistema e editores
 .DS_Store
+*.log
+*.swap
+*.swp
+*.swo
+*~
 .aider*
+.idea/
+.vscode/
