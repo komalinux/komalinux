@@ -773,7 +773,10 @@ fn check_accounts() -> Result<(), String> {
 
     let sudoers = fs::read_to_string("/system/config/sudoers")
         .map_err(|error| format!("cannot read /system/config/sudoers: {error}"))?;
-    if !sudoers.contains("%wheel ALL=(ALL:ALL) ALL") {
+    let sudoers_dropin = fs::read_to_string("/system/config/sudoers.d/koma").unwrap_or_default();
+    if !sudoers.contains("%wheel ALL=(ALL:ALL) ALL")
+        && !sudoers_dropin.contains("%wheel ALL=(ALL:ALL) ALL")
+    {
         return Err("/etc/sudoers does not authorize the wheel group".to_string());
     }
 
@@ -1108,16 +1111,16 @@ fn check_service_logs() -> Result<(), String> {
 }
 
 fn check_coreutils() -> Result<(), String> {
-    run_tool("/linux/resources/bin/coreutils", &["--version"])?;
+    run_tool("/linux/resources/bin/ls", &["--version"])?;
     for tool in ["id", "ls", "cp", "mv", "rm", "cat", "chmod", "chown", "env"] {
         let path = Path::new("/linux/resources/bin").join(tool);
         let metadata = fs::symlink_metadata(&path)
-            .map_err(|error| format!("coreutils applet {tool} is missing: {error}"))?;
+            .map_err(|error| format!("coreutils tool {tool} is missing: {error}"))?;
         if metadata.file_type().is_symlink() {
             let target = fs::read_link(&path)
                 .map_err(|error| format!("cannot read the {tool} symlink: {error}"))?;
             if target == Path::new("busybox") {
-                return Err(format!("BusyBox still shadows the coreutils applet {tool}"));
+                return Err(format!("BusyBox still shadows the coreutils tool {tool}"));
             }
         }
     }
@@ -1869,8 +1872,175 @@ fn run_network_selftest(suite: &str) {
     power_off();
 }
 
+fn dpkg_package_installed(package: &str) -> Result<bool, String> {
+    let output = Command::new("/usr/bin/dpkg-query")
+        .env("PATH", resolve_effective_path())
+        .args(["-W", "-f=${Status}", package])
+        .output()
+        .map_err(|error| format!("cannot execute dpkg-query: {error}"))?;
+    if !output.status.success() {
+        return Ok(false);
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).contains("install ok installed"))
+}
+
+fn run_apt_koma(args: &[&str]) -> Result<String, String> {
+    let empty_sources = "/run/koma-apt-empty-sources";
+    fs::create_dir_all(empty_sources)
+        .map_err(|error| format!("cannot create {empty_sources}: {error}"))?;
+    let sourceparts = format!("Dir::Etc::sourceparts={empty_sources}");
+    let output = Command::new("/usr/bin/apt-get")
+        .env("PATH", resolve_effective_path())
+        .env("DEBIAN_FRONTEND", "noninteractive")
+        .args([
+            "-o",
+            "Dir::Etc::sourcelist=/etc/apt/sources.list.d/koma.sources",
+            "-o",
+            sourceparts.as_str(),
+            "-o",
+            "APT::Get::List-Cleanup=0",
+        ])
+        .args(args)
+        .output()
+        .map_err(|error| format!("cannot execute apt-get {}: {error}", args.join(" ")))?;
+    if !output.status.success() {
+        return Err(format!(
+            "apt-get {} failed: {} {}",
+            args.join(" "),
+            String::from_utf8_lossy(&output.stdout).trim(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+fn expect_root_symlink(path: &str, target: &str) -> Result<(), String> {
+    let link = fs::read_link(path).map_err(|error| format!("{path} is not a symlink: {error}"))?;
+    if link != Path::new(target) {
+        return Err(format!(
+            "{path} points to {}, expected {target}",
+            link.display()
+        ));
+    }
+    Ok(())
+}
+
+fn run_apt_selftest(suite: &str) {
+    println!("[INFO] running apt selftest {suite}");
+    let result = (|| -> Result<(), String> {
+        if !is_definitive_root() {
+            return Err("apt selftest requires the definitive ext4 root".to_string());
+        }
+        let pid1 = fs::read_to_string("/proc/1/comm")
+            .map_err(|error| format!("cannot read /proc/1/comm: {error}"))?;
+        if pid1.trim() != "komad" {
+            return Err(format!("PID 1 is {}, expected komad", pid1.trim()));
+        }
+
+        for (path, target) in [
+            ("/usr", "/linux/resources"),
+            ("/etc", "/system/config"),
+            ("/var", "/system/data"),
+            ("/bin", "/linux/resources/bin"),
+            ("/sbin", "/linux/resources/bin"),
+            ("/lib", "/linux/resources/lib"),
+            ("/lib64", "/linux/resources/lib"),
+            ("/boot", "/linux/boot"),
+            ("/srv", "/system/data"),
+            ("/tmp", "/system/temp"),
+        ] {
+            expect_root_symlink(path, target)?;
+        }
+        println!("[INFO] apt: canonical root symlinks preservados");
+
+        for package in ["systemd", "systemd-sysv", "libpam-systemd"] {
+            if dpkg_package_installed(package)? {
+                return Err(format!("{package} must not be installed"));
+            }
+        }
+        for package in ["koma-base", "koma", "komad", "komasys", "koma-tests"] {
+            if !dpkg_package_installed(package)? {
+                return Err(format!("{package} is not installed"));
+            }
+        }
+        println!("[INFO] apt: pacotes Koma instalados e systemd ausente");
+
+        for path in [
+            "/system/config/apt/keyrings/koma.gpg",
+            "/system/data/koma/repo/dists/koma/Release",
+            "/system/data/koma/repo/dists/koma/InRelease",
+            "/system/data/koma/repo/dists/koma/Release.gpg",
+        ] {
+            let metadata = fs::metadata(path)
+                .map_err(|error| format!("required APT file {path} is missing: {error}"))?;
+            if !metadata.is_file() {
+                return Err(format!("{path} is not a regular file"));
+            }
+        }
+        let sources = fs::read_to_string("/system/config/apt/sources.list.d/koma.sources")
+            .map_err(|error| format!("cannot read koma.sources: {error}"))?;
+        if !sources.contains("file:///system/data/koma/repo") {
+            return Err("koma.sources does not point to the local repository".to_string());
+        }
+        if !sources.contains("Signed-By: /etc/apt/keyrings/koma.gpg") {
+            return Err("koma.sources does not use the embedded keyring".to_string());
+        }
+        let os_release = fs::read_to_string("/etc/os-release")
+            .map_err(|error| format!("cannot read /etc/os-release: {error}"))?;
+        if !os_release.contains("ID=koma") {
+            return Err("/etc/os-release does not identify Koma".to_string());
+        }
+        println!("[INFO] apt: repositório local, chave e identidade validados");
+
+        run_apt_koma(&["update"])?;
+        println!("[INFO] apt: apt-get update local concluído");
+
+        run_apt_koma(&["install", "-y", "--no-install-recommends", "koma-tests"])?;
+        run_tool("/usr/bin/apt-get", &["remove", "-y", "koma-tests"])?;
+        if Path::new("/linux/resources/bin/koma-selftest").exists() {
+            return Err("koma-selftest still exists after removing koma-tests".to_string());
+        }
+        run_apt_koma(&["install", "-y", "--no-install-recommends", "koma-tests"])?;
+        if !Path::new("/linux/resources/bin/koma-selftest").exists() {
+            return Err("koma-selftest was not restored by reinstalling koma-tests".to_string());
+        }
+        println!("[INFO] apt: install/remove/install de koma-tests validado");
+
+        run_apt_koma(&["upgrade", "-y"])?;
+        println!("[INFO] apt: apt-get upgrade local concluído");
+
+        let verify = run_tool("/usr/bin/dpkg", &["--verify"])?;
+        if !verify.is_empty() {
+            println!("[INFO] dpkg --verify output:\n{verify}");
+        }
+        for (path, target) in [
+            ("/usr", "/linux/resources"),
+            ("/etc", "/system/config"),
+            ("/var", "/system/data"),
+        ] {
+            expect_root_symlink(path, target)?;
+        }
+        if dpkg_package_installed("systemd")? {
+            return Err("apt operations pulled systemd".to_string());
+        }
+        println!("[INFO] apt: dpkg --verify e symlinks preservados após as operações");
+        Ok(())
+    })();
+
+    match result {
+        Ok(()) => println!("[PASS] {suite}"),
+        Err(error) => println!("[FAIL] {suite}: {error}"),
+    }
+    power_off();
+}
+
 fn run_selftest(suite: &str) {
     println!("[INFO] running selftest {suite}");
+
+    if suite.starts_with("qemu-apt-") {
+        run_apt_selftest(suite);
+        return;
+    }
 
     if suite.starts_with("qemu-network-") {
         run_network_selftest(suite);

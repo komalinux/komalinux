@@ -10,6 +10,7 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=lib.sh
 source "$ROOT/tests/e2e/lib.sh"
+export KOMA_TEST_IMAGE=1
 # shellcheck source=../../config/versions.env
 source "$ROOT/config/versions.env"
 export KMOD_VERSION SYSTEMD_VERSION

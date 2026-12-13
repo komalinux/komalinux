@@ -16,6 +16,7 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=lib.sh
 source "$ROOT/tests/e2e/lib.sh"
+export KOMA_TEST_IMAGE=1
 
 BUILD_ID="${1:-}"
 SECONDARY_BUILD_ID="${2:-${KOMA_USERLAND_SECONDARY_BUILD_ID:-}}"

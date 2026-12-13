@@ -34,8 +34,12 @@ ifeq ($(HOST),1)
   do_kernel := ./scripts/build-kernel.sh
   do_artifacts := ./tests/run.sh artifacts
   do_prepare := ./tests/run.sh prepare
-  do_disk := ./scripts/build-disk-image.sh
   do_deb := ./scripts/build-debs.sh
+  do_kernel_deb := ./scripts/build-kernel-deb.sh
+  do_repo := ./scripts/build-apt-repo.sh
+  do_rootfs := ./scripts/build-rootfs.sh
+  do_disk := ./scripts/build-disk-image.sh
+  do_test_packages := ./tests/run.sh packages
   do_e2e := ./tests/run.sh e2e
 else
   CARGO := $(DOCKER) run cargo
@@ -43,17 +47,21 @@ else
   do_kernel := $(DOCKER) build
   do_artifacts := $(DOCKER) artifacts
   do_prepare := $(DOCKER) prepare
-  do_disk := $(DOCKER) disk
   do_deb := $(DOCKER) deb
+  do_kernel_deb := $(DOCKER) kernel-deb
+  do_repo := $(DOCKER) repo
+  do_rootfs := $(DOCKER) rootfs
+  do_disk := $(DOCKER) disk
+  do_test_packages := $(DOCKER) packages
   do_e2e := $(DOCKER) e2e
 endif
 
-.PHONY: help setup hooks release-name check build prepare disk rebuild test deb run all clean
+.PHONY: help setup hooks release-name check build prepare disk repo rootfs rebuild test deb kernel-deb test-packages run all clean
 
 help: ## Mostra esta ajuda
 	@echo "Koma OS — comandos principais"
 	@echo
-	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "  \033[36m%-10s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*## "}; /^[a-zA-Z0-9_.-]+:.*## / {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 	@echo
 	@echo "  ambiente: HOST=$(HOST) (0=container, 1=nativo)  BUILD_ID=$(if $(BUILD_ID),$(BUILD_ID),última build completa)"
 	@echo "  nativo:   make HOST=1 <alvo>"
@@ -70,30 +78,51 @@ release-name: ## Nome da release atual (OUT=dir EXT=.img para artefato único)
 check: ## Validação estática completa
 	$(do_check)
 
-build: ## Kernel + artefatos + initramfs + imagem GPT
+build: ## Kernel + artefatos + pacotes + rootfs apt + imagem GPT
 	@build_id="$$( $(do_kernel) | tee /dev/stderr | sed -n 's/^\[PASS\] kernel-builder //p' | tail -n 1 )"; \
 	[ -n "$$build_id" ] || { echo "[FAIL] não foi possível obter o Build ID" >&2; exit 1; }; \
 	echo "[INFO] build: $$build_id"; \
 	$(do_artifacts) "$$build_id"; \
 	$(do_prepare) "$$build_id"; \
+	$(do_deb); \
+	$(do_kernel_deb) "$$build_id"; \
+	$(do_repo); \
 	$(do_disk) "$$build_id"
 
 prepare: ## Recompila crates + initramfs, reaproveitando o kernel atual
 	$(do_prepare) $(if $(BUILD_ID),"$(BUILD_ID)")
 
-disk: ## Refaz só a imagem GPT a partir da initramfs atual
+repo: ## Gera o repositório APT local assinado a partir dos .deb
+	$(do_repo)
+
+rootfs: ## Gera/reaproveita o rootfs Debian da Fase 2C
+	$(do_repo)
+	$(do_rootfs) $(if $(BUILD_ID),"$(BUILD_ID)")
+
+disk: ## Refaz só a imagem GPT (rootfs apt + initramfs atual)
+	$(do_repo)
 	$(do_disk) $(if $(BUILD_ID),"$(BUILD_ID)")
 
-rebuild: ## Recompila crates + initramfs + imagem GPT (sem rebuild do kernel)
+rebuild: ## Recompila crates + pacotes + rootfs apt + imagem GPT (sem kernel)
 	$(do_artifacts) $(if $(BUILD_ID),"$(BUILD_ID)")
 	$(do_prepare) $(if $(BUILD_ID),"$(BUILD_ID)")
+	$(do_deb)
+	$(do_kernel_deb) $(if $(BUILD_ID),"$(BUILD_ID)")
+	$(do_repo)
 	$(do_disk) $(if $(BUILD_ID),"$(BUILD_ID)")
 
 test: ## Suítes E2E no QEMU (última build por padrão)
+	$(do_repo)
 	$(do_e2e) $(if $(BUILD_ID),"$(BUILD_ID)")
 
-deb: ## Pacotes .deb dos binários Rust (PKG=<nome> para um só)
+deb: ## Pacotes .deb dos binários Rust + koma-base (PKG=<nome> para um só)
 	$(do_deb) $(PKG)
+
+kernel-deb: ## Pacote .deb do kernel + metapacote (BUILD_ID=<id> opcional)
+	$(do_kernel_deb) $(if $(BUILD_ID),"$(BUILD_ID)")
+
+test-packages: ## Valida os .deb de make deb e make kernel-deb
+	$(do_test_packages)
 
 run: ## Boot interativo no QEMU do host (requer make build)
 	KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --disk $(if $(BUILD_ID),"$(BUILD_ID)")

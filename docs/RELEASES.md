@@ -44,18 +44,18 @@ Regras:
   * [x] Limpeza final de scripts experimentais legados.
   * [x] Suíte `koma-selftest` e E2E validando boot e supervisão básica no QEMU.
 
-### `0.2-alpha` — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (Próximo)
+### `0.2-alpha` — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (2A/2B/2C concluídas; 2D próxima)
 * **Objetivo:** Colocar `apt`/`dpkg` no controle do userland, transformando
   identidade, kernel e políticas em pacotes, mantendo o Koma sem `systemd`.
   Dividido em quatro subfases.
 * **Critérios de saída:**
   * [x] **2A:** `.deb` de `komad`, `koma`, `komasys` e `koma-tests` gerados com versão SemVer + revisão automática (`-1`, `-2`, ...) e validados com `dpkg-deb -I`/`-c`.
-  * [ ] **2B:** `koma-base` (os-release/issue `0.1-alpha`, fontes deb822 com `koma.sources` desabilitado, pinos e `dpkg-divert` idempotente sobre `base-files`) e `koma-kernel-6.18.64-koma.<N>` (payload em `/linux/boot/kernel/<build-id>/`, helper `koma-grub-menu` e estado em `/system/data/koma/builds/`) + metapacote `koma-kernel`, validados com `dpkg-deb -I`/`-e`.
-  * [ ] **2C:** repositório APT local e imagem `koma-0.2-alpha-YYYYMMDD.img` montada via `apt`/`dpkg`, com `KOMA_VERSION=0.2`.
-  * [ ] **2C:** `apt install`, `apt remove`, `apt upgrade` e `dpkg --verify` preservando os symlinks da raiz e sem puxar `systemd`.
+  * [x] **2B:** `koma-base` (os-release/issue, fontes deb822, pinos `-1`, helper `koma-grub-menu` e `dpkg-divert` idempotente sobre `base-files`) e `koma-kernel-6.18.64-koma.<N>` (payload em `/linux/boot/kernel/<build-id>/`, módulos em `/linux/resources/lib/modules/<build-id>/`, registro por symlinks em `/system/data/koma/builds/`) + metapacote `koma-kernel`, validados com `dpkg-deb -I`/`-e` por `make test-packages`.
+  * [x] **2C:** repositório APT local assinado (`make repo`), rootfs Debian via `mmdebstrap`/`apt` (`make rootfs`) e imagem `koma-0.2-alpha-20261213.img` montada via `apt`/`dpkg`, com `KOMA_VERSION=0.2`.
+  * [x] **2C:** `apt install`, `apt remove`, `apt upgrade` e `dpkg --verify` preservando os symlinks da raiz e sem puxar `systemd` (`test-qemu-apt.sh`).
   * [ ] **2D:** chave GPG oficial, `.deb` no GitHub Releases, metadados no GitHub Pages e `apt update`/`apt upgrade` reais em QEMU com rede.
   * [ ] Kernel ativo nunca removido por atualização; builds antigas seguem selecionáveis no GRUB.
-  * [ ] E2E existentes verdes, sem reintroduzir `unlock`, `seed-on-missing` ou `System Space`.
+  * [x] E2E verdes, sem reintroduzir `unlock`, `seed-on-missing` ou `System Space`.
 
 ### `0.3-alpha` — Serviços Declarativos e Controle do `komad`
 * **Objetivo:** Mover a tabela de serviços do Rust do `komad` para arquivos

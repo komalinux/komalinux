@@ -1,21 +1,23 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Build the Debian packages for the Koma OS Rust binaries.
+# Build the Debian packages for the Koma OS system identity and Rust binaries.
 #
 # Each package is assembled in a temporary staging tree and packaged with
-# dpkg-deb. The SemVer comes from the [package] section of the crate manifest
-# and the Debian revision is derived from the packages already present in the
-# output directory:
+# dpkg-deb. Rust package versions come from the [package] section of the crate
+# manifest and the Debian revision is derived from the packages already present
+# in the output directory. koma-base uses KOMA_VERSION/KOMA_STAGE from
+# config/release.env and always uses Debian revision -1:
 #
-#   koma_<ver>-<rev>_amd64.deb        /linux/resources/bin/koma
-#   komad_<ver>-<rev>_amd64.deb       /linux/resources/bin/komad
-#   komasys_<ver>-<rev>_amd64.deb     /linux/resources/bin/komasys
-#   koma-tests_<ver>-<rev>_amd64.deb  /linux/resources/bin/koma-selftest
+#   koma-base_<ver>~<stage>-1_all.deb     /etc identity, APT policies, helper
+#   koma_<ver>-<rev>_amd64.deb            /linux/resources/bin/koma
+#   komad_<ver>-<rev>_amd64.deb           /linux/resources/bin/komad
+#   komasys_<ver>-<rev>_amd64.deb         /linux/resources/bin/komasys
+#   koma-tests_<ver>-<rev>_amd64.deb      /linux/resources/bin/koma-selftest
 #
 # Usage:
-#   scripts/build-debs.sh                 # all four packages
-#   scripts/build-debs.sh koma            # a single package
+#   scripts/build-debs.sh                 # all five packages
+#   scripts/build-debs.sh koma-base       # only the system identity package
 #   scripts/build-debs.sh koma komad      # an explicit subset
 #
 # Environment:
@@ -24,6 +26,12 @@ set -Eeuo pipefail
 #   KOMA_DEB_SKIP_BUILD  set to 1 to package existing release binaries
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source=../config/release.env
+source "$ROOT/config/release.env"
+# shellcheck source=../config/versions.env
+source "$ROOT/config/versions.env"
+# shellcheck source=lib/apt-key.sh
+source "$ROOT/scripts/lib/apt-key.sh"
 OUT_DIR="${KOMA_DEB_OUT:-$ROOT/build/output/debs}"
 WORK_DIR="$ROOT/build/tmp"
 TARGET="x86_64-unknown-linux-musl"
@@ -31,7 +39,7 @@ ARCH="amd64"
 MAINTAINER="${KOMA_DEB_MAINTAINER:-Koma OS Maintainers <koma@koma.local>}"
 SKIP_BUILD="${KOMA_DEB_SKIP_BUILD:-0}"
 
-ALL_PACKAGES=(koma komad komasys koma-tests)
+ALL_PACKAGES=(koma-base koma komad komasys koma-tests)
 
 declare -A CRATE=(
     [koma]=koma
@@ -75,11 +83,13 @@ usage() {
     cat <<'EOF'
 usage: scripts/build-debs.sh [package ...]
 
-  package: koma, komad, komasys or koma-tests
-           (omit to build all four packages)
+  package: koma-base, koma, komad, komasys or koma-tests
+           (omit to build all five packages)
 
-  The Debian revision is calculated automatically from the .deb files already
-  present in the output directory: -1, -2, -3, ...
+  The Debian revision for Rust packages is calculated automatically from the
+  .deb files already present in the output directory: -1, -2, -3, ...
+  koma-base uses KOMA_VERSION/KOMA_STAGE from config/release.env with the
+  fixed Debian revision -1.
 
   env:
     KOMA_DEB_OUT         output directory (default: build/output/debs)
@@ -105,7 +115,7 @@ trap cleanup EXIT
 
 valid_package() {
     local package="$1"
-    [[ -n "${CRATE[$package]+set}" ]]
+    [[ "$package" == "koma-base" || -n "${CRATE[$package]+set}" ]]
 }
 
 crate_version() {
@@ -147,39 +157,46 @@ next_revision() {
 
 write_control() {
     local package="$1"
-    local version="$2"
-    local revision="$3"
+    local control_version="$2"
+    local arch="$3"
     local package_root="$4"
+    local section="$5"
+    local summary="$6"
+    local description="$7"
+    local depends="${8:-}"
     local installed_size
 
     installed_size="$(du -sk --exclude=DEBIAN "$package_root" | awk '{print $1}')"
 
-    cat > "$package_root/DEBIAN/control" <<EOF
-Package: $package
-Version: $version-$revision
-Architecture: $ARCH
-Maintainer: $MAINTAINER
-Installed-Size: $installed_size
-Section: ${SECTION[$package]}
-Priority: optional
-Description: ${SUMMARY[$package]}
- ${DESCRIPTION[$package]}
-EOF
+    {
+        printf 'Package: %s\n' "$package"
+        printf 'Version: %s\n' "$control_version"
+        printf 'Architecture: %s\n' "$arch"
+        printf 'Maintainer: %s\n' "$MAINTAINER"
+        printf 'Installed-Size: %s\n' "$installed_size"
+        printf 'Section: %s\n' "$section"
+        printf 'Priority: optional\n'
+        if [ -n "$depends" ]; then
+            printf 'Depends: %s\n' "$depends"
+        fi
+        printf 'Description: %s\n' "$summary"
+        printf ' %s\n' "$description"
+    } > "$package_root/DEBIAN/control"
 }
 
 validate_package() {
     local deb="$1"
     local package="$2"
-    local version="$3"
-    local revision="$4"
+    local control_version="$3"
+    local arch="$4"
     local destination="$5"
 
     [[ -s "$deb" ]] || fail "package was not created: $deb"
     [[ "$(dpkg-deb --field "$deb" Package)" == "$package" ]] \
         || fail "unexpected Package field in $deb"
-    [[ "$(dpkg-deb --field "$deb" Version)" == "$version-$revision" ]] \
+    [[ "$(dpkg-deb --field "$deb" Version)" == "$control_version" ]] \
         || fail "unexpected Version field in $deb"
-    [[ "$(dpkg-deb --field "$deb" Architecture)" == "$ARCH" ]] \
+    [[ "$(dpkg-deb --field "$deb" Architecture)" == "$arch" ]] \
         || fail "unexpected Architecture field in $deb"
 
     dpkg-deb --info "$deb" >/dev/null \
@@ -189,8 +206,22 @@ validate_package() {
         || fail "package payload is missing $destination: $deb"
 }
 
+require_content() {
+    local deb="$1"
+    local path="$2"
+
+    dpkg-deb --contents "$deb" | awk '{print $NF}' | grep -Fxq "./${path#/}" \
+        || fail "package payload is missing $path: $deb"
+}
+
 build_package() {
     local package="$1"
+
+    if [[ "$package" == "koma-base" ]]; then
+        build_koma_base
+        return
+    fi
+
     local crate="${CRATE[$package]}"
     local destination="${DEST[$package]}"
     local version
@@ -218,7 +249,8 @@ build_package() {
 
     mkdir -p "$package_root/DEBIAN"
     install -D -m 0755 "$binary" "$package_root$destination"
-    write_control "$package" "$version" "$revision" "$package_root"
+    write_control "$package" "$version-$revision" "$ARCH" "$package_root" \
+        "${SECTION[$package]}" "${SUMMARY[$package]}" "${DESCRIPTION[$package]}"
 
     find "$package_root" -type d -exec chmod 0755 {} +
     find "$package_root" -type f -exec chmod 0644 {} +
@@ -228,9 +260,213 @@ build_package() {
     dpkg-deb --root-owner-group --build "$package_root" "$temporary_deb" >/dev/null
 
     deb="$OUT_DIR/${package}_${version}-${revision}_${ARCH}.deb"
-    validate_package "$temporary_deb" "$package" "$version" "$revision" "$destination"
+    validate_package "$temporary_deb" "$package" "$version-$revision" "$ARCH" "$destination"
     mv "$temporary_deb" "$deb"
 
+    echo "[PASS] deb $deb"
+}
+
+koma_human_version() {
+    if [[ "$KOMA_STAGE" == "release" ]]; then
+        printf '%s\n' "$KOMA_VERSION"
+    else
+        printf '%s-%s\n' "$KOMA_VERSION" "$KOMA_STAGE"
+    fi
+}
+
+koma_debian_version() {
+    if [[ "$KOMA_STAGE" == "release" ]]; then
+        printf '%s-1\n' "$KOMA_VERSION"
+    else
+        printf '%s~%s-1\n' "$KOMA_VERSION" "$KOMA_STAGE"
+    fi
+}
+
+write_koma_base_preinst() {
+    local path="$1"
+
+    cat > "$path" <<'EOF'
+#!/bin/sh
+set -e
+
+divert_file() {
+    path="$1"
+
+    if [ "$(dpkg-divert --truename "$path" 2>/dev/null || true)" != "$path" ]; then
+        return 0
+    fi
+
+    if [ -e "$path" ] || [ -L "$path" ]; then
+        dpkg-divert --package koma-base --divert "$path.distrib" --rename "$path"
+    else
+        dpkg-divert --package koma-base --divert "$path.distrib" "$path"
+    fi
+}
+
+case "$1" in
+    install|upgrade)
+        divert_file /etc/os-release
+        divert_file /etc/issue
+        ;;
+esac
+
+exit 0
+EOF
+}
+
+write_koma_base_postrm() {
+    local path="$1"
+
+    cat > "$path" <<'EOF'
+#!/bin/sh
+set -e
+
+undivert_file() {
+    path="$1"
+
+    if [ "$(dpkg-divert --truename "$path" 2>/dev/null || true)" = "$path" ]; then
+        return 0
+    fi
+
+    # dpkg removes the package's /etc files before postrm, but be defensive:
+    # dpkg-divert --remove --rename refuses to overwrite an existing path.
+    rm -f "$path"
+    dpkg-divert --package koma-base --remove --rename "$path"
+}
+
+case "$1" in
+    remove|purge)
+        undivert_file /etc/os-release
+        undivert_file /etc/issue
+        ;;
+esac
+
+exit 0
+EOF
+}
+
+build_koma_base() {
+    local human_version
+    local debian_version
+    local fingerprint
+    local staging
+    local package_root
+    local temporary_deb
+    local deb
+    local path
+
+    [[ "$KOMA_VERSION" =~ ^[0-9]+(\.[0-9]+)*$ ]] \
+        || fail "invalid KOMA_VERSION in config/release.env: '$KOMA_VERSION'"
+    [[ "$KOMA_STAGE" =~ ^(alpha|beta|release|rc[0-9]+)$ ]] \
+        || fail "invalid KOMA_STAGE in config/release.env: '$KOMA_STAGE'"
+
+    human_version="$(koma_human_version)"
+    debian_version="$(koma_debian_version)"
+    fingerprint="$(koma_apt_key_ensure)"
+
+    staging="$(mktemp -d "$WORK_DIR/koma-base.XXXXXX")"
+    STAGING_DIRS+=("$staging")
+    package_root="$staging/root"
+
+    mkdir -p \
+        "$package_root/DEBIAN" \
+        "$package_root/etc/apt/keyrings" \
+        "$package_root/etc/apt/preferences.d" \
+        "$package_root/etc/apt/sources.list.d" \
+        "$package_root/etc/koma" \
+        "$package_root/etc/sudoers.d" \
+        "$package_root/linux/resources/bin" \
+        "$package_root/linux/resources/lib/koma"
+
+    cat > "$package_root/etc/os-release" <<EOF
+NAME="Koma OS"
+ID=koma
+ID_LIKE=debian
+PRETTY_NAME="Koma OS ${human_version}"
+VERSION="${human_version}"
+VERSION_ID="${KOMA_VERSION}"
+EOF
+
+    printf 'Koma OS %s \\n \\l\n' "$human_version" > "$package_root/etc/issue"
+
+    cat > "$package_root/etc/apt/preferences.d/koma-pins" <<'EOF'
+Package: systemd
+Pin: version *
+Pin-Priority: -1
+
+Package: systemd-sysv
+Pin: version *
+Pin-Priority: -1
+
+Package: libpam-systemd
+Pin: version *
+Pin-Priority: -1
+EOF
+
+    cat > "$package_root/etc/apt/sources.list.d/debian.sources" <<EOF
+Types: deb
+URIs: ${DEBIAN_MIRROR}
+Suites: ${DEBIAN_SUITE}
+Components: main non-free-firmware
+Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
+EOF
+
+    cat > "$package_root/etc/apt/sources.list.d/koma.sources" <<'EOF'
+Types: deb
+URIs: file:///system/data/koma/repo
+Suites: koma
+Components: main
+Signed-By: /etc/apt/keyrings/koma.gpg
+EOF
+
+    install -D -m 0644 "$KOMA_APT_PUBLIC_KEY" \
+        "$package_root/etc/apt/keyrings/koma.gpg"
+    install -D -m 0644 "$ROOT/src/userland/etc/koma/logs.toml" \
+        "$package_root/etc/koma/logs.toml"
+
+    cat > "$package_root/etc/sudoers.d/koma" <<'EOF'
+Defaults secure_path="/linux/resources/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+%wheel ALL=(ALL:ALL) ALL
+EOF
+
+    install -D -m 0755 "$ROOT/scripts/koma-grub-menu.sh" \
+        "$package_root/linux/resources/bin/koma-grub-menu"
+    install -D -m 0644 "$ROOT/scripts/lib/grub-menu.sh" \
+        "$package_root/linux/resources/lib/koma/grub-menu.sh"
+
+    write_control "koma-base" "$debian_version" "all" "$package_root" "admin" \
+        "Koma OS distribution identity and package policies" \
+        "Provides /etc/os-release, /etc/issue, the local APT keyring and sources, pins, the sudo policy and the shared GRUB menu helper. The base-files files are diverted during installation." \
+        "base-files, sudo"
+    write_koma_base_preinst "$package_root/DEBIAN/preinst"
+    write_koma_base_postrm "$package_root/DEBIAN/postrm"
+
+    find "$package_root" -type d -exec chmod 0755 {} +
+    find "$package_root" -type f -exec chmod 0644 {} +
+    chmod 0755 "$package_root/DEBIAN/preinst" "$package_root/DEBIAN/postrm"
+    chmod 0755 "$package_root/linux/resources/bin/koma-grub-menu"
+    chmod 0440 "$package_root/etc/sudoers.d/koma"
+
+    temporary_deb="$staging/koma-base_${debian_version}_all.deb"
+    dpkg-deb --root-owner-group --build "$package_root" "$temporary_deb" >/dev/null
+
+    deb="$OUT_DIR/koma-base_${debian_version}_all.deb"
+    validate_package "$temporary_deb" "koma-base" "$debian_version" "all" "/etc/os-release"
+    for path in \
+        /etc/issue \
+        /etc/apt/keyrings/koma.gpg \
+        /etc/apt/preferences.d/koma-pins \
+        /etc/apt/sources.list.d/debian.sources \
+        /etc/apt/sources.list.d/koma.sources \
+        /etc/koma/logs.toml \
+        /etc/sudoers.d/koma \
+        /linux/resources/bin/koma-grub-menu \
+        /linux/resources/lib/koma/grub-menu.sh; do
+        require_content "$temporary_deb" "$path"
+    done
+    mv "$temporary_deb" "$deb"
+
+    echo "[INFO] deb koma-base signed by $fingerprint"
     echo "[PASS] deb $deb"
 }
 
@@ -247,7 +483,7 @@ for argument in "$@"; do
             ;;
         *)
             valid_package "$argument" \
-                || fail "unknown package: $argument (use koma, komad, komasys or koma-tests)"
+                || fail "unknown package: $argument (use koma-base, koma, komad, komasys or koma-tests)"
             duplicate=0
             if ((${#PACKAGES[@]})); then
                 for existing in "${PACKAGES[@]}"; do
@@ -282,13 +518,20 @@ if [[ "$SKIP_BUILD" != "1" ]]; then
     fi
 
     declare -a cargo_arguments=()
+    declare -a cargo_crates=()
     for package in "${PACKAGES[@]}"; do
+        [[ -n "${CRATE[$package]+set}" ]] || continue
         cargo_arguments+=(-p "${CRATE[$package]}")
+        cargo_crates+=("${CRATE[$package]}")
     done
 
-    echo "[INFO] building Rust release binaries for: ${PACKAGES[*]}"
-    cd "$ROOT"
-    cargo build --release --target "$TARGET" "${cargo_arguments[@]}"
+    if ((${#cargo_arguments[@]})); then
+        echo "[INFO] building Rust release binaries for: ${cargo_crates[*]}"
+        cd "$ROOT"
+        cargo build --release --target "$TARGET" "${cargo_arguments[@]}"
+    else
+        echo "[INFO] no Rust binaries selected; skipping cargo build"
+    fi
 else
     echo "[INFO] skipping cargo build (KOMA_DEB_SKIP_BUILD=1)"
 fi

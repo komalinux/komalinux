@@ -1,6 +1,6 @@
 # Koma OS — Arquitetura Técnica
 
-> **Fase:** 1 concluída; Fase 2 (`0.2-alpha`) em preparação.
+> **Fase:** 1 concluída; Fase 2 em andamento (2A, 2B e 2C concluídas; 2D próxima).
 >
 > **Escopo:** descrever o que já está implementado no `komalinux` nesta fase, as
 > regras que os próximos trabalhos devem respeitar e o modelo alvo de
@@ -25,13 +25,14 @@ Nesta fase, o sistema já é capaz de:
 - supervisionar `systemd-udevd`, `dbus`, `iwd`, `NetworkManager` e TTYs;
 - manter logs rotativos por serviço;
 - responder a comandos administrativos pelo socket `/run/koma/komad.sock`;
-- oferecer isolamento opcional com `koma space` (OverlayFS + namespaces).
+- oferecer isolamento opcional com `koma space` (OverlayFS + namespaces);
+- instalar e atualizar pacotes pelo `apt`/`dpkg` a partir de um repositório
+  APT local assinado, com `/usr` em `/linux/resources` e `/etc` em
+  `/system/config`.
 
 O que ainda **não** faz parte desta fase:
 
-- `apt`/`dpkg` operando sobre a base;
-- pacote `koma-base`;
-- kernel empacotado como `.deb`;
+- repositório remoto e atualização pela internet (Fase 2D);
 - externalização das definições de serviço do `komad` em arquivos;
 - `komasys start/stop/restart/logs`;
 - ISO live, instalador e ambiente gráfico.
@@ -111,8 +112,10 @@ Subdiretórios relevantes:
 
 ### 2.2. `/system`
 
-- `/system/config` (`/etc`): configuração persistente. É criada na montagem da
-  imagem a partir de `src/userland/etc`; não há cópia automática em runtime.
+- `/system/config` (`/etc`): configuração persistente. No initramfs é criada a
+  partir de `src/userland/etc`; na imagem de disco da 2C os arquivos são
+  administrados pelo `dpkg` (base Debian + `koma-base`). Não há cópia
+  automática em runtime.
 - `/system/data` (`/var`, `/srv`): logs, caches, builds, estado de rede,
   `machine-id` do D-Bus e dados de serviços. O alias `/var/run -> /run` é
   obrigatório para clientes que ainda usam o caminho legado do soquete do
@@ -171,9 +174,11 @@ build/output/<build-id>/
 └── userland-firmware/        # stash de firmware para o disco
 ```
 
-O initramfs e a imagem de disco reutilizam a mesma árvore
-`mvp-initramfs/`, evitando divergência entre o boot em memória e o sistema
-instalado.
+O initramfs de stage 1 continua sendo montado a partir de `mvp-initramfs/`.
+Desde a 2C, a imagem de disco usa um rootfs Debian separado, produzido por
+`scripts/build-rootfs.sh` e administrado pelo `dpkg`; o kernel package leva o
+initramfs da build. A árvore `mvp-initramfs/` não é mais copiada para a raiz
+ext4 no modo APT.
 
 ### 3.3. Imagem GPT
 
@@ -182,16 +187,30 @@ instalado.
 | Partição | Tipo | FS | Label | Conteúdo |
 | --- | --- | --- | --- | --- |
 | 1 | `EF00` | FAT32 | `KOMA-ESP` | `BOOTX64.EFI`, stub do GRUB |
-| 2 | `8300` | ext4 | `KOMA-ROOT` | árvore canônica + cache de builds |
+| 2 | `8300` | ext4 | `KOMA-ROOT` | rootfs Debian com `dpkg`, repositório APT local e registro de builds |
+
+A raiz ext4 é montada a partir do rootfs produzido por
+`scripts/build-rootfs.sh` (Fase 2C). O script usa `mmdebstrap` com Debian
+`trixie` minbase e uma lista explícita de pacotes de runtime, instala os
+pacotes Koma pelo `apt` a partir de `build/output/repo` e converte a árvore para
+o layout canônico com `scripts/lib/rootfs-canonicalize.sh`. O cache fica em
+`build/cache/rootfs/<uid>/<hash>` e é reutilizado entre imagens. A variável
+`KOMA_ROOTFS_APT=0` mantém o caminho legado baseado na árvore do initramfs para
+depuração.
 
 O stub do GRUB usa o UUID do sistema de arquivos raiz e carrega o menu em
 `/system/data/koma/boot/grub.cfg`. O menu lista cada build instalada e aponta
-para:
+para o registro em:
 
 ```text
 /system/data/koma/builds/<build-id>/vmlinuz
 /system/data/koma/builds/<build-id>/initramfs.cpio
 ```
+
+O `postinst` do kernel cria esses caminhos como symlinks para o payload
+imutável em `/linux/boot/kernel/<build-id>/` e para os módulos em
+`/linux/resources/lib/modules/<build-id>/`. Nenhum payload de kernel é copiado
+para `/system/data`.
 
 `KOMA-ESP` é montada somente leitura em `/linux/boot/efi`. `/linux` e `/system`
 permanecem graváveis.
@@ -220,7 +239,10 @@ para ele.
 Os testes de integração vivem em um binário separado,
 `/linux/resources/bin/koma-selftest`. O `komad` apenas interpreta
 `koma.selftest=<suite>` no kernel command line e executa esse binário; o código
-de teste não faz parte do PID 1.
+de teste não faz parte do PID 1. Desde a 2C, `koma-selftest` vem do pacote
+`koma-tests`, instalado apenas quando `KOMA_TEST_IMAGE=1`; a raiz ext4 de
+produção não o contém. O initramfs de stage 1 ainda carrega o binário para
+testes em memória, mas o boot normal faz `switch_root` e usa a raiz do disco.
 
 A imagem de desenvolvimento/teste atual inclui esse binário. A imagem de
 produção não deve incluí-lo. Na próxima fase, o empacotamento Debian terá um
@@ -406,10 +428,15 @@ termina, o supervisor o reinicia e registra o evento em
 
 ### 8.1. `/etc` construído na imagem
 
-A configuração inicial vive em `src/userland/etc` e é copiada para
-`/system/config` durante `scripts/build-initramfs.sh`. A imagem de disco herda
-essa árvore. Não existe cópia automática de defaults nem reconciliação de
-contas em runtime.
+`/etc` é o symlink persistente para `/system/config`. No initramfs, a
+configuração inicial vem de `src/userland/etc` e é copiada para
+`/system/config` durante `scripts/build-initramfs.sh`. Na imagem de disco da
+Fase 2C, os arquivos são de propriedade do `dpkg`: a base Debian fornece
+`passwd`, `group`, `shadow`, `gshadow`, `hostname`, `shells`, `nsswitch.conf` e
+`pam.d/*`; o `koma-base` fornece `/etc/os-release`, `/etc/issue`, as fontes e
+pinos do APT, o keyring `/etc/apt/keyrings/koma.gpg`, `/etc/koma/logs.toml` e
+`/etc/sudoers.d/koma`. Não existe cópia automática de defaults nem
+reconciliação de contas em runtime.
 
 Arquivos mínimos desta fase:
 
@@ -417,7 +444,8 @@ Arquivos mínimos desta fase:
 /system/config/
 ├── passwd, group, shadow, gshadow
 ├── hostname, shells, nsswitch.conf
-├── sudoers
+├── sudoers, sudoers.d/koma
+├── apt/{sources.list.d,preferences.d,keyrings}
 ├── koma/logs.toml
 ├── pam.d/{login,sudo,other}
 ├── udev -> /linux/config/udev
@@ -425,8 +453,8 @@ Arquivos mínimos desta fase:
 ```
 
 A conta de desenvolvimento é `koma` (UID/GID 1000), com senha inicial `koma`.
-Essa conta existe para validação em QEMU e deve ser substituída pelo instalador
-em uma fase futura.
+Na imagem APT ela é criada durante a construção do rootfs; o instalador de uma
+fase futura substituirá esse provisionamento.
 
 ### 8.2. `machine-id`
 
@@ -454,10 +482,17 @@ para esse arquivo.
 | `scripts/build-udev-kmod.sh` | empacota `kmod` e o subconjunto udev do systemd |
 | `scripts/build-userland-base.sh` | empacota uutils, sudo-rs, PAM/shadow, util-linux, e2fsprogs, dbus, iwd, NetworkManager, CA e firmware |
 | `scripts/build-initramfs.sh` | monta a árvore de userland, `/etc`, os binários Rust e o initramfs |
-| `scripts/build-debs.sh` | gera os pacotes `.deb` dos binários Rust com revisão Debian automática |
+| `scripts/build-debs.sh` | gera `koma-base` e os pacotes `.deb` dos binários Rust com revisão Debian automática |
+| `scripts/build-kernel-deb.sh` | gera o kernel versionado por Build ID e o metapacote `koma-kernel` |
+| `scripts/build-apt-repo.sh` | gera e assina o repositório APT local (`Packages`, `Release`, `InRelease`) |
+| `scripts/lib/apt-key.sh` | cria/reutiliza a chave GPG de teste fora do Git e exporta a chave pública |
+| `scripts/build-rootfs.sh` | monta o rootfs Debian via `mmdebstrap` e instala os pacotes Koma com `apt`/`dpkg` |
+| `scripts/lib/rootfs-customize.sh` | hook de instalação do rootfs (repo local, contas, identidade) |
+| `scripts/lib/rootfs-canonicalize.sh` | converte o rootfs Debian para `/linux`, `/system` e `/home` |
 | `config/versions.env` | fonte única das versões fixadas de kernel, userland e rede |
-| `scripts/build-disk-image.sh` | monta a imagem GPT, ESP, raiz ext4 e menu GRUB |
-| `scripts/lib/grub-menu.sh` | renderiza o menu GRUB |
+| `scripts/build-disk-image.sh` | monta a imagem GPT, ESP, raiz ext4 e menu GRUB (rootfs APT por padrão) |
+| `scripts/lib/grub-menu.sh` | renderiza o menu GRUB em POSIX sh (imagem e pacote) |
+| `scripts/koma-grub-menu.sh` | helper instalado em `/linux/resources/bin/koma-grub-menu` |
 | `scripts/lib/ovmf.sh` | localiza OVMF para QEMU |
 | `Dockerfile` | ambiente de desenvolvimento reproduzível para build e E2E |
 | `scripts/docker-dev.sh` | executa build, testes e imagens no container |
@@ -468,17 +503,20 @@ para esse arquivo.
 | --- | --- |
 | `cargo test --workspace` | unidade de `komad`, `komasys`, `koma`, `koma-selftest` e `koma-common` |
 | `tests/artifacts/run.sh <build-dir>` | manifesto, assinaturas, módulos e config efetiva |
+| `tests/packages/run.sh` | metadados, conteúdo, maintainer scripts e contrato do `koma-base` (2A/2B/2C) |
 | `tests/e2e/test-qemu-space.sh` | OverlayFS, namespaces, isolamento do host e bloqueio de space aninhado |
 | `tests/e2e/test-qemu-disk-boot.sh` | GPT, OVMF, GRUB, switch_root, montagens, persistência |
 | `tests/e2e/test-qemu-state.sh` | build ativa, builds instaladas, menu, escrita em `/linux`/`/system` |
 | `tests/e2e/test-qemu-udev.sh` | udev/kmod, bind de drivers, catálogo por Build ID |
-| `tests/e2e/test-qemu-userland.sh` | PAM/sudo-rs, TTYs, logs, ferramentas de disco |
+| `tests/e2e/test-qemu-userland.sh` | PAM/sudo, coreutils, TTYs, logs, ferramentas de disco |
 | `tests/e2e/test-qemu-network.sh` | D-Bus, iwd, NetworkManager, DHCP, perfil persistente |
+| `tests/e2e/test-qemu-apt.sh` | repo assinado, `apt update/install/remove/upgrade`, `dpkg --verify`, symlinks e ausência de `systemd` |
 
 Os testes E2E usam `koma.selftest=<suite>` no kernel command line e encerram a
 VM ao final. `tests/e2e/lib.sh` centraliza descoberta de build, OVMF, QEMU e
 asserções de log; `tests/run.sh` prepara a build e executa os suites em
-sequência.
+sequência. Os suites usam `KOMA_TEST_IMAGE=1`, que instala `koma-tests`; a
+imagem de produção não inclui `koma-selftest`.
 
 O ambiente recomendado é o container definido no `Dockerfile`:
 
@@ -501,39 +539,48 @@ Sem `/dev/kvm`, os E2E usam TCG.
 
 ---
 
-## 10. Modelo alvo de empacotamento (próxima etapa)
+## 10. Empacotamento Debian (2A/2B/2C implementadas; 2D próxima)
 
-Esta seção é **especificação**, não implementação atual.
+As seções 10.1 a 10.3 descrevem o que já é gerado por `make deb`,
+`make kernel-deb`, `make repo` e `make rootfs` e validado por
+`make test-packages` e pelo E2E. A seção 10.4 registra a ordem do pipeline.
 
-### 10.1. `koma-base`
+### 10.1. `koma-base` (implementado)
 
-Pacote Debian (`Architecture: all`) que mantém a identidade e as políticas do
-Koma:
+Pacote Debian (`Architecture: all`) que mantém a identidade, as políticas, a
+chave do repositório e o helper compartilhado do Koma:
 
-- `/etc/os-release` e `/etc/issue` com a versão humana `0.1-alpha` (derivada de
+- `/etc/os-release` e `/etc/issue` com a versão humana `0.2-alpha` (derivada de
   `KOMA_VERSION` e `KOMA_STAGE`);
-- fontes `apt` do repositório Koma e pinos;
-- prioridade superior do repositório Koma;
+- chave pública do repositório local em `/etc/apt/keyrings/koma.gpg`;
+- fontes `apt` do repositório Debian (main e non-free-firmware) e do
+  repositório Koma (`file:///system/data/koma/repo`), com `Signed-By` e
+  habilitado desde a 2C;
 - `dpkg-divert` idempotente em `preinst`/`postrm` para impedir que `base-files`
-  sobrescreva `/etc/os-release` e `/etc/issue`;
-- `Provides` apropriados e bloqueio de `systemd`, `systemd-sysv` e
-  `libpam-systemd` por pin `-1` em `/etc/apt/preferences.d/koma-pins`;
-- dependências mínimas do userland e do kernel.
+  sobrescreva `/etc/os-release` e `/etc/issue`; a restauração de `.distrib`
+  ocorre apenas em `remove`/`purge`;
+- bloqueio de `systemd`, `systemd-sysv` e `libpam-systemd` por pin `-1` em
+  `/etc/apt/preferences.d/koma-pins`;
+- `/etc/koma/logs.toml` e `/etc/sudoers.d/koma` (política de `wheel` e
+  `secure_path`);
+- `/linux/resources/bin/koma-grub-menu` e a biblioteca POSIX
+  `/linux/resources/lib/koma/grub-menu.sh`. O helper fica no `koma-base` para
+  permitir múltiplos kernels instalados sem conflito de arquivo.
 
 O campo `Version:` do `DEBIAN/control` usa a forma Debian
-`0.1~alpha-1` (com `~` para ordenação correta no `apt`) apenas para a
+`0.2~alpha-1` (com `~` para ordenação correta no `apt`) apenas para a
 comparação de versões; nomes de release, `/etc/os-release`, `/etc/issue` e
-mensagens para humanos continuam usando `0.1-alpha`.
+mensagens para humanos continuam usando `0.2-alpha`.
 
 As fontes APT usam o formato deb822 em `/etc/apt/sources.list.d/`:
-`debian.sources` para `DEBIAN_SUITE` e `koma.sources` para o repositório Koma.
-Na Fase 2B, `koma.sources` é criado desabilitado (`Enabled: no`) até o
-repositório local da Fase 2C existir.
+`debian.sources` para `DEBIAN_SUITE` e `koma.sources` para o repositório Koma
+local (`file:///system/data/koma/repo`). Na 2B, `koma.sources` era criado
+desabilitado; a 2C removeu `Enabled: no` e adicionou `Signed-By`.
 
-### 10.2. Kernel versionado e metapacote
+### 10.2. Kernel versionado e metapacote (implementado)
 
-Cada build deve virar um pacote versionado no estilo Debian/Ubuntu, com o Build
-ID completo no nome e na versão:
+Cada build vira um pacote versionado no estilo Debian/Ubuntu, com o Build ID
+completo no nome e na versão:
 
 ```text
 koma-kernel-6.18.64-koma.15
@@ -544,13 +591,16 @@ koma-kernel                 # metapacote que depende da versão mais recente
 Conteúdo do pacote versionado, seguindo estritamente `/linux` e `/system`:
 
 ```text
-/linux/boot/kernel/<build-id>/     vmlinuz, initramfs e manifesto assinado
+/linux/boot/kernel/<build-id>/     vmlinuz, initramfs, manifesto e certificado
 /linux/resources/lib/modules/<build-id>/   módulos .ko.zst assinados
-/linux/resources/bin/koma-grub-menu        helper de renderização do menu
 ```
 
+O helper `/linux/resources/bin/koma-grub-menu` pertence ao `koma-base`, não a
+cada pacote de kernel, porque o caminho é compartilhado por todas as versões.
+
 O `postinst` do `koma-kernel-*` publica o estado ativo em
-`/system/data/koma/builds/<build-id>/` e regenera
+`/system/data/koma/builds/<build-id>/` por symlinks para `/linux` (sem copiar o
+payload para `/var`), grava `/system/data/koma/active-build` e regenera
 `/system/data/koma/boot/grub.cfg` chamando `/linux/resources/bin/koma-grub-menu`.
 O `komad` não gerencia o GRUB nesta fase; o menu é responsabilidade do
 empacotamento.
@@ -559,35 +609,49 @@ O metapacote `koma-kernel` acompanha a política de atualização: instalar ou
 remover a dependência move o kernel padrão, enquanto builds antigas continuam
 selecionáveis no GRUB.
 
-### 10.3. `apt`/`dpkg`
+### 10.3. `apt`/`dpkg` (implementado na 2C)
 
-Na próxima fase, `apt` e `dpkg` passam a administrar:
+`apt` e `dpkg` administram:
 
-- `/linux/resources` como árvore de sistema;
-- `/system/config` para `conffiles`;
+- `/linux/resources` como árvore de sistema (`/usr`);
+- `/system/config` para `conffiles` (`/etc`);
 - `/system/data` como `/var` (banco do `dpkg`, caches e logs).
 
-Regras:
+Regras implementadas:
 
 - `/etc -> /system/config`, `/var -> /system/data`, `/var/run -> /run` e
-  `/usr -> /linux/resources` precisam estar estáveis antes da primeira
-  instalação;
+  `/usr -> /linux/resources` são aplicados por
+  `scripts/lib/rootfs-canonicalize.sh` antes da primeira operação de pacote;
 - em `/etc` entram apenas arquivos exigidos pelo `apt`/userland (`os-release`,
-  `issue`, `preferences.d` e `sources.list.d`); payload de kernel e helpers
-  ficam sob `/linux`;
-- `koma-base` deve ser instalado cedo na construção da imagem;
-- o kernel ativo não pode ser removido por uma atualização;
+  `issue`, `preferences.d`, `sources.list.d`, keyring, `koma/logs.toml` e
+  `sudoers.d`); payload de kernel e helpers ficam sob `/linux`;
+- `koma-base` é instalado primeiro no rootfs; os demais pacotes Koma vêm do
+  repositório local;
+- o kernel ativo é instalado com `KOMA_SKIP_GRUB_UPDATE=1`; o menu é
+  renderizado depois com o UUID real da raiz;
 - `komasys` não instala pacotes; ele apenas consulta estado e controla serviços
   pelo socket.
 
+O rootfs é construído por `scripts/build-rootfs.sh` com `mmdebstrap` e uma
+lista explícita de pacotes (`udev`, `kmod`, `dbus`, `iwd`, `network-manager`,
+`sudo`, `util-linux`, `e2fsprogs`, `fdisk`, `dosfstools`, `ca-certificates`,
+`openssl` e firmware). `systemd-standalone-sysusers` satisfaz o `udev` sem
+instalar `systemd`. `KOMA_TEST_IMAGE=1` inclui `koma-tests`; a imagem de
+produção não inclui `koma-selftest`. O `test-qemu-apt` valida
+`apt update/install/remove/upgrade`, `dpkg --verify`, os symlinks e a ausência
+de `systemd`.
+
 ### 10.4. Ordem recomendada
 
-1. Empacotar os binários Rust (`koma`, `komad`, `komasys`) e o `koma-tests`.
-2. Empacotar `koma-base` e o kernel versionado.
-3. Integrar `apt`/`dpkg` e validar instalação, remoção e upgrade.
-4. Externalizar as definições de serviço do `komad`.
-5. Refinar o `komasys` (`status/start/stop/restart/logs`).
-6. Construir ISO live, instalador e camadas superiores.
+1. Empacotar os binários Rust (`koma`, `komad`, `komasys`) e o `koma-tests`
+   (2A, concluída).
+2. Empacotar `koma-base` e o kernel versionado (2B, concluída).
+3. Integrar `apt`/`dpkg` e validar instalação, remoção e upgrade (2C,
+   concluída).
+4. Configurar o repositório remoto (2D).
+5. Externalizar as definições de serviço do `komad`.
+6. Refinar o `komasys` (`status/start/stop/restart/logs`).
+7. Construir ISO live, instalador e camadas superiores.
 
 ---
 
@@ -601,23 +665,27 @@ Regras:
 - **Contas:** `shadow` usa hash SHA-512; `sudoers` autoriza o grupo `wheel`.
 - **Sem watchdog gerenciado:** falhas críticas exigem intervenção no bootloader.
 - **Sem remontagem `ro` da base:** `/linux` e `/system` são graváveis nesta
-  fase; controle de integridade será responsabilidade do empacotamento e da
-  verificação do `dpkg` em fases futuras.
+  fase; o `test-qemu-apt` executa `dpkg --verify` e valida os symlinks após
+  operações de pacote.
 
 ---
 
-## 12. Limites conhecidos da Fase 1
+## 12. Limites conhecidos da fase atual
 
-- Não há `apt`/`dpkg` na imagem.
-- Não há pacote `koma-base` nem kernel `.deb`.
+- O initramfs ainda contém o userland completo; a separação em pacotes vale
+  para o rootfs do disco, não para o stage 1.
+- O repositório APT é local (`file:///system/data/koma/repo`); download remoto
+  entra na Fase 2D.
 - As definições de serviço estão no Rust, não em arquivos.
 - O `komasys` é somente leitura (`status`, `builds`).
-- O initramfs contém o userland completo; a separação em pacotes ainda não
-  existe.
-- A conta `koma`/senha `koma` é provisória.
-- O menu GRUB é gerado pelo script de imagem e não é sincronizado pelo `komad`.
+- A conta `koma`/senha `koma` é provisória e criada na construção do rootfs.
+- O `koma-tests` é instalado apenas em imagens de teste; a raiz ext4 de
+  produção não inclui `koma-selftest`. O initramfs de stage 1 ainda carrega o
+  binário para testes em memória.
+- A remoção explícita do kernel ativo pelo `apt` ainda não tem uma proteção
+  dedicada; o E2E cobre `apt upgrade` sem removê-lo.
 - Não há ISO, instalador ou ambiente gráfico.
 
-Esses limites são intencionais: a Fase 1 fecha a base limpa e testável para que
-as próximas etapas evoluam sem carregar o modelo antigo de `unlock`,
-`seed-on-missing`, `System Space` ou gerenciador de pacotes próprio.
+Esses limites são intencionais: a base atual é testável e evolui sem carregar o
+modelo antigo de `unlock`, `seed-on-missing`, `System Space` ou gerenciador de
+pacotes próprio.

@@ -6,6 +6,7 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         autoconf \
         automake \
+        apt-utils \
         bash \
         bc \
         binutils \
@@ -15,7 +16,9 @@ RUN apt-get update \
         ca-certificates \
         cpio \
         curl \
+        dirmngr \
         dosfstools \
+        dpkg-dev \
         dwarves \
         e2fsprogs \
         fakeroot \
@@ -24,6 +27,8 @@ RUN apt-get update \
         gdisk \
         gettext \
         git \
+        gnupg \
+        gpgv \
         gperf \
         grub-common \
         grub-efi-amd64-bin \
@@ -39,6 +44,7 @@ RUN apt-get update \
         libpcre2-dev \
         libssl-dev \
         libzstd-dev \
+        mmdebstrap \
         mtools \
         ninja-build \
         openssl \

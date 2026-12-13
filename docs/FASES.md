@@ -24,8 +24,8 @@
 | Suíte E2E no QEMU | Concluído | `tests/run.sh e2e <build-id>` |
 | Ambiente Docker de desenvolvimento | Concluído | `Dockerfile`, `scripts/docker-dev.sh` |
 | Pacotes `.deb` dos binários Rust | Concluído (2A) | `scripts/build-debs.sh`, `make deb` |
-| Pacotes `koma-base` e `koma-kernel` | Próxima (2B) | integração `apt`/`dpkg` |
-| Imagem montada via `apt`/`dpkg` | Próxima (2C) | marco `0.2-alpha` |
+| Pacotes `koma-base` e `koma-kernel` | Concluído (2B) | `scripts/build-debs.sh`, `scripts/build-kernel-deb.sh`, `tests/packages/run.sh` |
+| Imagem montada via `apt`/`dpkg` | Concluída (2C) | `scripts/build-apt-repo.sh`, `scripts/build-rootfs.sh`, `tests/e2e/test-qemu-apt.sh` |
 | Repositório remoto GitHub Pages + Releases | Próxima (2D) | atualização pela internet |
 | Definições de serviço externalizadas | Futura (Fase 3) | hoje no Rust do `komad` |
 | `komasys` com controle de serviços | Futura (Fase 3) | hoje `status`/`builds` |
@@ -154,7 +154,7 @@ BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 
 ---
 
-## 3. Fase 2 (`0.2-alpha`) — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (Próxima)
+## 3. Fase 2 (`0.2-alpha`) — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (2A/2B/2C concluídas; 2D próxima)
 
 Colocar `apt`/`dpkg` no controle do userland e transformar identidade, kernel e
 políticas em pacotes. A fase é dividida em quatro subfases com critérios de
@@ -180,11 +180,12 @@ incrementa para `-2`, `-3`, ... O diretório pode ser trocado com
   `/linux/resources/bin/koma-selftest`, instalado apenas em imagens de teste e
   excluído da imagem de produção).
 
-`make deb` gera os quatro pacotes e `make deb PKG=<nome>` gera apenas um. Os
-binários são compilados para `x86_64-unknown-linux-musl`; cada `DEBIAN/control`
-declara `Package`, `Version`, `Architecture: amd64`, `Maintainer`,
-`Description`, `Installed-Size` e `Depends` quando aplicável (os binários
-atuais são estáticos e não declaram dependências).
+Na 2A, `make deb` gera os quatro pacotes Rust; desde a 2B, o mesmo alvo também
+gera `koma-base`. `make deb PKG=<nome>` gera apenas um pacote. Os binários são
+compilados para `x86_64-unknown-linux-musl`; cada `DEBIAN/control` declara
+`Package`, `Version`, `Architecture: amd64`, `Maintainer`, `Description`,
+`Installed-Size` e `Depends` quando aplicável (os binários atuais são estáticos
+e não declaram dependências).
 
 `koma-common` é uma biblioteca interna linkada estaticamente em `komad` e
 `koma-selftest`; não gera `.deb` próprio.
@@ -192,56 +193,119 @@ atuais são estáticos e não declaram dependências).
 **Critério de aceite 2A (atendido):** gerar os 4 `.deb` no diretório de build e
 validar metadados e conteúdo com `dpkg-deb -I` e `dpkg-deb -c`.
 
-### 3.2. Fase 2B — Pacotes de Sistema (`koma-base` e `koma-kernel`)
+### 3.2. Fase 2B — Pacotes de Sistema (`koma-base` e `koma-kernel`) (Concluída)
 
-Criar o pacote `koma-base_0.1~alpha-1_all.deb` com a identidade e as políticas
-do sistema:
+O script `scripts/build-debs.sh` também gera `koma-base` com a identidade e as
+políticas do sistema (na 2B, `koma-base_0.1~alpha-1_all.deb`; desde a 2C,
+`koma-base_0.2~alpha-1_all.deb`):
 
-- `/etc/os-release` (`ID=koma`, `VERSION_ID` e `PRETTY_NAME` derivados de
-  `config/release.env`) e `/etc/issue` exibindo a versão humana `0.1-alpha`;
+- `/etc/os-release` (`ID=koma`, `VERSION_ID`, `PRETTY_NAME` e `VERSION`
+  derivados de `config/release.env`) e `/etc/issue` exibindo a versão humana
+  (`0.1-alpha` na 2B, `0.2-alpha` desde a 2C);
 - scripts mantenedores (`preinst`/`postrm`) com `dpkg-divert` idempotente para
-  assumir `/etc/os-release` e `/etc/issue` sobre `base-files` do Debian;
+  assumir `/etc/os-release` e `/etc/issue` sobre `base-files` do Debian,
+  desviando o original para `.distrib`; a restauração ocorre apenas em
+  `remove`/`purge`;
 - `/etc/apt/preferences.d/koma-pins` bloqueando (`Pin-Priority: -1`)
   `systemd`, `systemd-sysv` e `libpam-systemd`;
-- fontes APT em deb822: `/etc/apt/sources.list.d/debian.sources` e
-  `/etc/apt/sources.list.d/koma.sources` (este com `Enabled: no` na 2B, até o
-  repositório local da 2C existir).
+- fontes APT em deb822: `/etc/apt/sources.list.d/debian.sources` com
+  `DEBIAN_SUITE` de `config/versions.env` e
+  `/etc/apt/sources.list.d/koma.sources` apontando para
+  `file:///system/data/koma/repo` com `Enabled: no` na 2B até o repositório
+  local da 2C existir; a 2C removeu `Enabled: no` e adicionou `Signed-By` com a
+  chave embutida em `/etc/apt/keyrings/koma.gpg`;
+- helper compartilhado `/linux/resources/bin/koma-grub-menu` e a biblioteca
+  POSIX `/linux/resources/lib/koma/grub-menu.sh`. O helper fica no `koma-base`
+  para que múltiplos kernels possam coexistir sem conflito de arquivo.
 
-A forma `0.1~alpha-1` aparece somente no campo `Version:` do
-`DEBIAN/control`; nomes de release, `/etc/os-release` e `/etc/issue` continuam
-usando `0.1-alpha`. A distribuição permanece em `0.1` durante a 2B; o
-`KOMA_VERSION=0.2` só entra no marco `0.2-alpha` ao final da 2C.
+A forma `0.1~alpha-1` apareceu somente no campo `Version:` do
+`DEBIAN/control` durante a 2B; desde a 2C o campo usa `0.2~alpha-1`. Nomes de
+release, `/etc/os-release` e `/etc/issue` continuam usando a forma humana
+`0.2-alpha`. A distribuição acompanha o marco (`KOMA_VERSION=0.2`).
 
-Criar o pacote versionado `koma-kernel-6.18.64-koma.<N>_6.18.64-koma.<N>-1_amd64.deb`
-(com o Build ID completo) e o metapacote `koma-kernel`, usando os artefatos
-assinados de `build/output/<build-id>`:
+O script `scripts/build-kernel-deb.sh` gera o pacote versionado
+`koma-kernel-6.18.64-koma.<N>_6.18.64-koma.<N>-1_amd64.deb` (com o Build ID
+completo) e o metapacote `koma-kernel`, usando os artefatos assinados de
+`build/output/<build-id>`:
 
-- payload imutável em `/linux/boot/kernel/<build-id>/` (`vmlinuz`, initramfs,
-  manifesto e certificado);
+- payload imutável em `/linux/boot/kernel/<build-id>/` (`vmlinuz`,
+  `initramfs.cpio`, `initramfs.cpio.zst`, `signing_key.x509`, `manifest.json` e
+  `manifest.json.sig`);
 - módulos `.ko.zst` em `/linux/resources/lib/modules/<build-id>/`;
-- helper `/linux/resources/bin/koma-grub-menu` para renderizar o menu;
-- `postinst` que publica o estado ativo em
-  `/system/data/koma/builds/<build-id>/` e regenera
-  `/system/data/koma/boot/grub.cfg` sem remover builds anteriores. O `komad`
-  não gerencia o GRUB.
+- `postinst` que registra o build ativo em
+  `/system/data/koma/builds/<build-id>/` por symlinks para `/linux` (sem copiar
+  payload para `/var`), grava `/system/data/koma/active-build` e regenera
+  `/system/data/koma/boot/grub.cfg` chamando `koma-grub-menu`;
+- `postrm` que remove o registro e regenera o menu apenas em `remove`/`purge`.
 
-**Critério de aceite 2B:** gerar `koma-base` e `koma-kernel-*`, validar
-metadados e maintainer scripts com `dpkg-deb -I` e `dpkg-deb -e`, e confirmar
-que o payload usa `/linux`/`/system` (nada de kernel em `/var` ou `/etc`).
+Os pacotes são validados por `tests/packages/run.sh` (metadados, conteúdo,
+`sh -n` dos maintainer scripts, ausência de payload em `/var`/`/system`,
+versão humana versus Debian, chave APT embutida e `koma.sources` habilitado).
 
-### 3.3. Fase 2C — Montagem da Imagem via `apt`/`dpkg` e Testes E2E Locais (Marco `0.2-alpha`)
+**Critério de aceite 2B (atendido):** `make deb` gera `koma-base`;
+`make kernel-deb` gera o kernel versionado e o metapacote; `make test-packages`
+valida metadados e maintainer scripts com `dpkg-deb -I`/`-e`, confirma o payload
+em `/linux` e a ausência de kernel em `/var` ou `/system`.
 
-- Gerar repositório APT estático local (`Packages`, `Packages.gz`, `Release` +
-  assinatura GPG de teste) a partir dos `.deb` criados em 2A e 2B.
-- Construir o rootfs e a imagem GPT (`koma-0.2-alpha-YYYYMMDD.img`, atualizando
-  `KOMA_VERSION=0.2` em `config/release.env`) instalando a base Debian +
-  pacotes Koma via `apt`/`dpkg` sobre `/linux/resources` e `/system/config`,
-  com `/var` mapeado em `/system/data` (e `koma-tests` presente apenas quando
-  flag de build de teste estiver ativa).
-- **Critério de aceite 2C:** imagem `koma-0.2-alpha-YYYYMMDD.img` gerada,
-  `apt install`/`apt remove`/`apt upgrade` e `dpkg --verify` funcionando sem
-  quebrar symlinks da raiz ou puxar `systemd`, e toda a suíte E2E existente
-  verde no QEMU.
+```bash
+make deb
+make kernel-deb BUILD_ID=<build-id>   # ou sem BUILD_ID para a última build
+make test-packages
+```
+
+### 3.3. Fase 2C — Montagem da Imagem via `apt`/`dpkg` e Testes E2E Locais (Marco `0.2-alpha`) (Concluída)
+
+- `scripts/build-apt-repo.sh` gera um repositório APT estático local em
+  `build/output/repo` (`Packages`, `Packages.gz`, `Release`,
+  `Release.gpg`/`InRelease`), com `Suite: koma`, `Component: main` e assinatura
+  pela chave de teste local. A chave pública é embutida pelo `koma-base` em
+  `/etc/apt/keyrings/koma.gpg`; a privada fica em `build/cache` e não é
+  versionada. O `koma.sources` passa a apontar para
+  `file:///system/data/koma/repo` com `Signed-By` e sem `Enabled: no`.
+- `scripts/build-rootfs.sh` usa `mmdebstrap` (`minbase`, Debian `trixie`,
+  `main` + `non-free-firmware`) e uma lista explícita de pacotes de runtime:
+  udev, kmod, D-Bus, iwd, NetworkManager, sudo, util-linux, e2fsprogs, fdisk,
+  dosfstools, CA, openssl e firmware. `systemd-standalone-sysusers` satisfaz a
+  dependência do udev; `systemd`, `systemd-sysv` e `libpam-systemd` permanecem
+  ausentes.
+- O rootfs é convertido para o layout canônico `/linux`, `/system` e `/home`
+  por `scripts/lib/rootfs-canonicalize.sh`, executado **depois** do
+  `mmdebstrap` para que o cleanup interno do `apt` não siga os symlinks
+  absolutos no host. `/usr`, `/etc` e `/var` viram symlinks; `/var` mapeia em
+  `/system/data`; `/etc/udev` e `/etc/ssl` viram symlinks para
+  `/linux/config/udev` e `/linux/resources/lib/ssl`; binários de
+  `/usr/sbin` são expostos em `/linux/resources/bin` para o `komad`.
+- Os pacotes Koma são instalados via `apt`/`dpkg` a partir do repositório local
+  no `scripts/lib/rootfs-customize.sh`. `koma-base` é instalado primeiro; o
+  kernel usa `KOMA_SKIP_GRUB_UPDATE=1` e o menu é renderizado depois por
+  `build-disk-image.sh` com o UUID real da raiz. `KOMA_TEST_IMAGE=1` inclui
+  `koma-tests`; a imagem de produção não contém `koma-selftest`.
+- `scripts/build-disk-image.sh` usa o rootfs APT por padrão
+  (`KOMA_ROOTFS_APT=1`); `KOMA_ROOTFS_APT=0` mantém o caminho legado com a
+  árvore do initramfs para depuração. O cache do rootfs fica em
+  `build/cache/rootfs/<uid>/<hash>` e é reutilizado entre imagens.
+- `tests/e2e/test-qemu-apt.sh` cobre o repositório assinado, `apt update`,
+  `apt install`/`remove`/`install` de `koma-tests`, `apt upgrade`,
+  `dpkg --verify`, os symlinks canônicos e a ausência de `systemd`.
+- `KOMA_VERSION=0.2` e a imagem `koma-0.2-alpha-YYYYMMDD.img` foram gerados.
+
+**Critério de aceite 2C (atendido):**
+- [x] repositório APT local assinado com `Suite: koma` e `Component: main`;
+- [x] imagem `koma-0.2-alpha-20261213.img` no diretório da build;
+- [x] `apt install`, `apt remove`, `apt upgrade` e `dpkg --verify` sem quebrar
+      os symlinks da raiz e sem `systemd`;
+- [x] `koma-tests` instalado apenas no rootfs de imagem de teste (a raiz de
+      produção não contém `koma-selftest`);
+- [x] toda a suíte E2E verde no QEMU, incluindo `test-qemu-apt`.
+
+```bash
+make deb
+make kernel-deb BUILD_ID=<build-id>
+make repo
+make rootfs BUILD_ID=<build-id>   # opcional: build-disk-image.sh reaproveita o cache
+make disk BUILD_ID=<build-id>
+make test BUILD_ID=<build-id>
+```
 
 ### 3.4. Fase 2D — Repositório Remoto (GitHub Pages + GitHub Releases)
 
@@ -321,11 +385,20 @@ instalando pacotes reais pela internet.
 - `./tests/run.sh artifacts <build-id>` verde;
 - config efetiva sem watchdog.
 
-### 9.3. Por entrega de sistema
+### 9.3. Por entrega de empacotamento
 
-- imagem GPT válida;
-- boot OVMF/GRUB até `komad`;
-- E2E de space, disco, estado, udev, userland e rede verdes;
+- `make deb` e `make kernel-deb` geram todos os pacotes;
+- `make repo` gera e assina o repositório APT local;
+- `make test-packages` valida metadados, conteúdo, maintainer scripts e o
+  contrato de identidade/políticas do `koma-base`;
+- nenhum payload de kernel em `/var` ou `/system`.
+
+### 9.4. Por entrega de sistema
+
+- imagem GPT válida (`koma-0.2-alpha-YYYYMMDD.img`);
+- boot OVMF/GRUB até `komad`, com rootfs montado via `apt`/`dpkg`;
+- E2E de space, disco, estado, udev, userland, rede e apt verdes;
+- `dpkg --verify` sem erros e `systemd` ausente da imagem;
 - nenhum `[FAIL]`, kernel panic ou aviso de overlayfs nos logs seriais.
 
 ---
@@ -335,11 +408,12 @@ instalando pacotes reais pela internet.
 | Risco | Mitigação |
 | --- | --- |
 | Carregar lógica antiga do `komaos-lab` | Fase 1 removeu explicitamente `unlock`, seed, `System Space` e upgrade próprio; revisão de referências antes de fechar a fase. |
-| Divergência entre initramfs e imagem | Ambos reutilizam a mesma árvore `mvp-initramfs/`. |
+| Divergência entre initramfs e imagem | O kernel package carrega o initramfs da build; o rootfs do disco é montado por `apt`/`dpkg` e validado por `dpkg --verify`. |
 | Kernel e módulos de builds diferentes | Catálogo por Build ID e validação por `vermagic`/assinatura. |
-| `systemd` voltar como init | `komad` é o PID 1 por contrato; pinos entram na Fase 2B. |
-| Perda de configuração em upgrade | Fase 2 trata `conffiles` e `/system/config` explicitamente. |
-| `apt` quebrar symlinks da raiz | Validar layout e `dpkg --verify` na Fase 2C. |
+| `systemd` voltar como init | `komad` é o PID 1 por contrato; pinos `-1` são entregues pelo `koma-base` e o E2E apt confirma que `systemd` não foi instalado. |
+| Perda de configuração em upgrade | `koma-base` trata `/etc/os-release`, `/etc/issue`, fontes APT, pinos e sudo; o E2E apt cobre install/remove/upgrade. |
+| `apt` quebrar symlinks da raiz | `rootfs-canonicalize.sh` aplica o layout antes da primeira operação de pacote; `dpkg --verify` e `test-qemu-apt` validam os symlinks. |
+| Docker bloquear user namespaces | O container usa `mmdebstrap --mode=root` como root do container; o host usa `--mode=unshare`. Nenhum privilégio de host é exigido. |
 | Firmware ausente no hardware real | Catálogo completo empacotado na imagem e testado no E2E de rede. |
 
 ---

@@ -4,10 +4,12 @@ Koma OS é uma distribuição Linux com **kernel próprio**, **`komad` como PID 
 e organização canônica em `/linux` (base do sistema), `/system` (configuração,
 estado e dados) e `/home` (usuários).
 
-> **Estágio atual:** `0.1-alpha`. A **Fase 1** e a **Fase 2A** (pacotes `.deb`
-> dos binários Rust) estão concluídas. O próximo passo é a **Fase 2B**
-> (`koma-base` e `koma-kernel`). Ainda não há instalador, ISO live ou ambiente
-> gráfico, e este repositório não distribui imagens ou pacotes prontos.
+> **Estágio atual:** `0.2-alpha`. A **Fase 1**, a **Fase 2A** (pacotes `.deb`
+> dos binários Rust), a **Fase 2B** (`koma-base` e `koma-kernel`) e a **Fase 2C**
+> (repositório APT local e imagem montada via `apt`/`dpkg`) estão concluídas. O
+> próximo passo é a **Fase 2D** (repositório remoto GitHub Pages + Releases).
+> Ainda não há instalador, ISO live ou ambiente gráfico, e este repositório não
+> distribui imagens ou pacotes prontos.
 
 Este repositório (`komalinux`) compila o kernel, monta o userland e a imagem
 GPT, inicia no QEMU e valida o fluxo completo com `komad` como PID 1.
@@ -58,7 +60,7 @@ KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh "$BUILD_ID"
 
 | Elemento | Implementação |
 | --- | --- |
-| Base | Debian recortado pelos scripts de build |
+| Base | Debian trixie via `mmdebstrap`/`apt`, convertida para `/linux`, `/system` e `/home` |
 | Kernel | `6.18.64-koma.<N>`, módulos `.ko.zst` assinados X.509 |
 | PID 1 | `komad` estático (`musl`) |
 | Serviços | `systemd-udevd`, `dbus`, `iwd`, `NetworkManager`, `tty1`..`tty6` |
@@ -66,15 +68,15 @@ KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh "$BUILD_ID"
 | IPC | `/run/koma/komad.sock` (JSON por linha) |
 | CLI | `komasys status` e `komasys builds` |
 | Isolamento | `koma space` com OverlayFS e namespaces |
-| Testes | `koma-selftest` + suites QEMU via `tests/run.sh` |
-| Pacotes `.deb` | `komad`, `koma`, `komasys`, `koma-tests` via `make deb` (Fase 2A) |
-| Imagem | GPT `KOMA-ESP` (FAT32) + `KOMA-ROOT` (ext4), OVMF/GRUB2 |
-| `/etc` | construído na imagem a partir de `src/userland/etc` |
+| Testes | `koma-selftest` + suites QEMU via `tests/run.sh` (inclui `test-qemu-apt`) |
+| Pacotes `.deb` | `koma-base`, `komad`, `koma`, `komasys`, `koma-tests` via `make deb`; kernel via `make kernel-deb` |
+| Repositório APT | `make repo`: `Packages`, `Release`, `Release.gpg`/`InRelease` assinados com chave de teste local |
+| Imagem | GPT `KOMA-ESP` (FAT32) + `KOMA-ROOT` (ext4), `apt`/`dpkg` administrando `/linux/resources` e `/system/config` |
+| `/etc` | `/system/config`, com `koma.sources` habilitado e keyring em `/etc/apt/keyrings/koma.gpg` |
 
-Ainda **não** fazem parte do estado atual: `koma-base` e `koma-kernel` (Fase 2B),
-imagem montada via `apt`/`dpkg` (Fase 2C), definições de serviço externalizadas,
-`komasys` com controle de serviços (`start`/`stop`/`restart`), ISO live,
-instalador e ambiente gráfico.
+Ainda **não** fazem parte do estado atual: repositório remoto (Fase 2D),
+definições de serviço externalizadas, `komasys` com controle de serviços
+(`start`/`stop`/`restart`), ISO live, instalador e ambiente gráfico.
 
 ### O que foi descartado do repositório antigo
 
@@ -153,14 +155,22 @@ initramfs, imagem GPT, testes E2E e verificações estáticas rodam no container
 ./scripts/docker-dev.sh static      # fmt, check, clippy, test, bash -n, shellcheck
 ./scripts/docker-dev.sh build       # compila o kernel e imprime o Build ID
 ./scripts/docker-dev.sh prepare "$BUILD_ID"
-./scripts/docker-dev.sh disk "$BUILD_ID"
 ./scripts/docker-dev.sh deb
+./scripts/docker-dev.sh kernel-deb "$BUILD_ID"
+./scripts/docker-dev.sh repo        # repositório APT local assinado
+./scripts/docker-dev.sh rootfs "$BUILD_ID"
+./scripts/docker-dev.sh disk "$BUILD_ID"
 ./scripts/docker-dev.sh e2e "$BUILD_ID"
 ```
 
 `./scripts/docker-dev.sh all` executa a validação estática, os artefatos, o
 initramfs e todos os E2E em sequência. Depois de alterar o `Dockerfile`, rode
 `./scripts/docker-dev.sh image` para reconstruir a imagem.
+
+O rootfs da Fase 2C usa `mmdebstrap`. No host, o script usa
+`mmdebstrap --mode=unshare`; no container, o passo roda como root do container
+com `--mode=root`, porque o perfil seccomp padrão do Docker bloqueia user
+namespaces. Não é necessário root no host nem container privilegiado.
 
 O container usa `/dev/kvm` quando disponível. Sem KVM, o QEMU cai para TCG,
 que funciona, mas é mais lento.
@@ -172,39 +182,58 @@ o container de desenvolvimento; use `HOST=1` para rodar direto no host.
 
 ```bash
 make check   # validação estática (fmt, check, clippy, test, shell)
-make build   # kernel + artefatos + initramfs + imagem GPT
+make build   # kernel + artefatos + pacotes + repo APT + rootfs + imagem GPT
 make prepare # recompila crates + initramfs, reaproveitando o kernel atual
-make disk    # refaz só a imagem GPT a partir da initramfs atual
-make rebuild # crates + initramfs + imagem GPT, sem rebuild do kernel
-make deb     # pacotes .deb dos binários Rust (PKG=<nome> para um só)
-make test    # suítes E2E no QEMU
+make deb     # koma-base + pacotes .deb dos binários Rust (PKG=<nome>)
+make kernel-deb # kernel versionado + metapacote (BUILD_ID=<id> opcional)
+make repo    # repositório APT local assinado a partir dos .deb
+make rootfs  # rootfs Debian da Fase 2C (reaproveita cache)
+make disk    # refaz só a imagem GPT (repo + rootfs apt + initramfs atual)
+make rebuild # crates + pacotes + repo + rootfs + imagem GPT, sem kernel
+make test-packages # valida os .deb de make deb/kernel-deb
+make test    # suítes E2E no QEMU (inclui test-qemu-apt)
 make run     # boot interativo no host (após make build ou make rebuild)
 make all     # check + build + test
 make hooks   # instala o pre-commit local em .git/hooks
 ```
 
 Para alterações em `komad`, `komasys`, `koma`, `koma-selftest` ou `koma-common`,
-use `make rebuild`: ele valida os artefatos, recompila os crates, recria a
-initramfs e a imagem GPT sem recompilar o kernel. Use `make build` apenas quando
-o kernel ou sua configuração mudarem. `make prepare` e `make disk` permitem
-executar apenas uma das etapas.
+use `make rebuild`: ele valida os artefatos, recompila os crates, recria os
+pacotes, o repositório, o rootfs e a imagem GPT sem recompilar o kernel. Use
+`make build` apenas quando o kernel ou sua configuração mudarem. `make prepare`,
+`make repo`, `make rootfs` e `make disk` permitem executar apenas uma das etapas.
 
-`make deb` compila os binários Rust e gera `koma`, `komad`, `komasys` e
-`koma-tests` em `build/output/debs`, com revisão Debian automática (`-1`, `-2`,
-...). Use `make deb PKG=koma` para gerar apenas um pacote.
+`make deb` compila os binários Rust e gera `koma-base`, `koma`, `komad`,
+`komasys` e `koma-tests` em `build/output/debs`, com revisão Debian automática
+(`-1`, `-2`, ...). `koma-base` usa `KOMA_VERSION`/`KOMA_STAGE` de
+`config/release.env`, revisão fixa `-1` e embute a chave pública do repositório
+local de teste em `/etc/apt/keyrings/koma.gpg`. Use `make deb PKG=koma` para
+gerar apenas um pacote. `make kernel-deb` gera o pacote versionado do kernel e o
+metapacote `koma-kernel`; `make repo` indexa e assina o repositório em
+`build/output/repo`; `make test-packages` valida todos os `.deb` gerados.
+
+A chave GPG de teste fica em `build/cache` (fora do Git). A chave oficial e a
+publicação remota pertencem à Fase 2D.
 
 `make release-name` imprime o nome-base da release configurada em
 `config/release.env`; use `OUT=build/output EXT=.img` para obter um caminho de
 artefato que não sobrescreve builds do mesmo dia.
 
 `make build` imprime o Build ID gerado e já valida os artefatos, prepara o
-initramfs e cria a imagem GPT. Sem `BUILD_ID`, `make test` e `make run` usam a
-última build completa em `build/output`. Para escolher uma build:
+initramfs, gera os `.deb`, o repositório, o rootfs e cria a imagem GPT com o
+nome da release (por exemplo `koma-0.2-alpha-YYYYMMDD.img`). Sem `BUILD_ID`,
+`make test` e `make run` usam a última build completa em `build/output`. Para
+escolher uma build:
 
 ```bash
 make test BUILD_ID=6.18.64-koma.2
 make run BUILD_ID=6.18.64-koma.2
 ```
+
+Imagens de teste recebem `koma-tests` quando `KOMA_TEST_IMAGE=1`; os alvos E2E
+fazem isso automaticamente. A raiz ext4 de produção gerada por `make build` não
+inclui `koma-selftest`; o initramfs de stage 1 ainda o carrega para testes em
+memória.
 
 ### Versionamento e releases
 
@@ -224,11 +253,11 @@ patch é automático.
 aceitos são `alpha`, `beta`, `rc1`/`rc2`/... e `release`:
 
 ```bash
-# koma-0.1-alpha-20261210
+# koma-0.2-alpha-20261210
 ./scripts/lib/release-name.sh
-# koma-0.1-alpha-20261210.img, sem sobrescrever builds do dia
+# koma-0.2-alpha-20261210.img, sem sobrescrever builds do dia
 ./scripts/lib/release-name.sh build/output .img
-# koma-0.1 (com KOMA_STAGE=release)
+# koma-0.2 (com KOMA_STAGE=release)
 make release-name
 ```
 
@@ -240,9 +269,9 @@ build sempre aponta para a última imagem gerada; é esse caminho que
 `KOMA_DISK_IMAGE` para escolher um destino próprio.
 
 `make rebuild` não altera `KOMA_VERSION` nem cria novo Build ID de kernel: ele
-reaproveita o kernel atual, recompila os crates e regenera initramfs e imagem
-com a data do dia (`koma-0.1-alpha-YYYYMMDD.img`, com sufixo `-vN` em caso de
-colisão). Para um novo Build ID de kernel, use `make build`.
+reaproveita o kernel atual, recompila os crates e regenera pacotes, repositório,
+rootfs e imagem com a data do dia (`koma-0.2-alpha-YYYYMMDD.img`, com sufixo
+`-vN` em caso de colisão). Para um novo Build ID de kernel, use `make build`.
 
 ### QEMU manual no host
 
@@ -263,7 +292,8 @@ recompila nem recria a imagem; ele reutiliza o que foi gerado no Docker.
 Sem container, o host precisa de `cargo`, `rustup` com target
 `x86_64-unknown-linux-musl` e componentes `clippy`/`rustfmt`, `busybox`,
 `cpio`, `zstd`, `curl`, `openssl`, `python3` (com `cryptography`), `kmod`,
-`binutils`, `shellcheck`, e das ferramentas de kernel:
+`binutils`, `shellcheck`, `mmdebstrap`, `gnupg`, `gpgv`, `dpkg-dev` e
+`apt-utils`, e das ferramentas de kernel:
 
 ```text
 make gcc flex bison bc perl libelf-dev libssl-dev libncurses-dev
@@ -314,8 +344,10 @@ BUILD_ID=6.18.64-koma.1
 ```
 
 Os testes E2E usam `koma.selftest=<suite>` no kernel command line e encerram a
-VM ao final. Eles rodam em sequência: space, disk-boot, state, udev, userland e
-network.
+VM ao final. Eles rodam em sequência: space, disk-boot, state, udev, userland,
+network e apt. O `test-qemu-apt` cobre `apt update/install/remove/upgrade`,
+`dpkg --verify`, o repositório local assinado, os symlinks canônicos e a
+ausência de `systemd`.
 
 ### Boot interativo
 

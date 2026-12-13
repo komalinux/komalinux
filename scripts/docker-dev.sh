@@ -33,9 +33,13 @@ usage: scripts/docker-dev.sh <command> [build-id|args...]
   static      run ./tests/run.sh static
   build       run ./scripts/build-kernel.sh
   prepare     rebuild the initramfs for a build
+  repo        build the signed local APT repository
+  rootfs      build the Phase 2C apt rootfs
   disk        build the manual GPT disk image for a build
   artifacts   validate the build artifacts
-  deb         build the Rust binary .deb packages
+  deb         build the Rust binary and koma-base .deb packages
+  kernel-deb  build the versioned kernel .deb and metapackage
+  packages    validate the generated .deb packages
   e2e         run the QEMU E2E suites (uses /dev/kvm when available)
   all         static + artifacts + prepare + e2e
   run ...     run an arbitrary command in the container
@@ -77,12 +81,68 @@ container_run() {
     if [[ "$ENGINE" == "podman" ]]; then
         args+=("--userns=keep-id")
     fi
+    for var in \
+        KOMA_TEST_IMAGE KOMA_ROOTFS_APT KOMA_ROOTFS_CACHE \
+        KOMA_DISK_IMAGE KOMA_DISK_MANIFEST KOMA_DISK_SIZE KOMA_ESP_SIZE \
+        KOMA_GRUB_STUB_OUT KOMA_GRUB_MENU_OUT KOMA_GRUB_TIMEOUT \
+        KOMA_GRUB_EXTRA_CMDLINE KOMA_GRUB_DEFAULT_BUILD \
+        KOMA_DEB_OUT KOMA_REPO_OUT KOMA_QEMU_TIMEOUT_SECONDS KOMA_PREBUILT; do
+        if [[ -n "${!var:-}" ]]; then
+            args+=(-e "$var=${!var}")
+        fi
+    done
     if [[ -r /dev/kvm && -w /dev/kvm ]]; then
         args+=(--device /dev/kvm --group-add "$(stat -c '%g' /dev/kvm)")
     else
         echo "[INFO] /dev/kvm unavailable; E2E will use TCG" >&2
     fi
     "$ENGINE" "${args[@]}" "$IMAGE" "$@"
+}
+
+# Phase 2C needs a real chroot. Docker's default seccomp profile blocks
+# unprivileged user namespaces, so the container path runs the rootfs/disk
+# steps as container root with mmdebstrap --mode=root. This does not require
+# host root or a privileged container. Host builds (HOST=1) use mmdebstrap
+# --mode=unshare instead.
+container_run_root() {
+    local -a args=(run --rm)
+    args+=(
+        -v "$ROOT:/workspace"
+        -w /workspace
+        --user 0:0
+        -e "HOME=/root"
+        -e "CARGO_HOME=/root/.cargo"
+        -e "RUSTUP_HOME=/usr/local/rustup"
+    )
+    if [[ "$ENGINE" == "podman" ]]; then
+        args+=("--userns=keep-id")
+    fi
+    for var in \
+        KOMA_TEST_IMAGE KOMA_ROOTFS_APT KOMA_ROOTFS_CACHE \
+        KOMA_DISK_IMAGE KOMA_DISK_MANIFEST KOMA_DISK_SIZE KOMA_ESP_SIZE \
+        KOMA_GRUB_STUB_OUT KOMA_GRUB_MENU_OUT KOMA_GRUB_TIMEOUT \
+        KOMA_GRUB_EXTRA_CMDLINE KOMA_GRUB_DEFAULT_BUILD \
+        KOMA_DEB_OUT KOMA_REPO_OUT KOMA_QEMU_TIMEOUT_SECONDS KOMA_PREBUILT; do
+        if [[ -n "${!var:-}" ]]; then
+            args+=(-e "$var=${!var}")
+        fi
+    done
+    if [[ -r /dev/kvm && -w /dev/kvm ]]; then
+        args+=(--device /dev/kvm)
+    else
+        echo "[INFO] /dev/kvm unavailable; E2E will use TCG" >&2
+    fi
+    "$ENGINE" "${args[@]}" "$IMAGE" "$@"
+}
+
+# The rootfs/disk/E2E steps run as container root. Restore ownership of the
+# user-visible build artifacts so later host-user package and initramfs builds
+# can replace them. The rootfs cache intentionally stays root-owned.
+chown_build_output() {
+    [[ -d "$ROOT/build/output" ]] || return 0
+    "$ENGINE" run --rm -v "$ROOT:/workspace" --user 0:0 "$IMAGE" \
+        chown -R "$(id -u):$(id -g)" /workspace/build/output \
+        >/dev/null 2>&1 || true
 }
 
 MODE="${1:-help}"
@@ -111,9 +171,19 @@ case "$MODE" in
         ensure_image
         container_run ./tests/run.sh prepare "$@"
         ;;
+    repo)
+        ensure_image
+        container_run ./scripts/build-apt-repo.sh "$@"
+        ;;
+    rootfs)
+        ensure_image
+        container_run_root ./scripts/build-rootfs.sh "$@"
+        chown_build_output
+        ;;
     disk)
         ensure_image
-        container_run ./scripts/build-disk-image.sh "$@"
+        container_run_root ./scripts/build-disk-image.sh "$@"
+        chown_build_output
         ;;
     artifacts)
         ensure_image
@@ -123,13 +193,23 @@ case "$MODE" in
         ensure_image
         container_run ./scripts/build-debs.sh "$@"
         ;;
+    kernel-deb)
+        ensure_image
+        container_run ./scripts/build-kernel-deb.sh "$@"
+        ;;
+    packages)
+        ensure_image
+        container_run ./tests/run.sh packages
+        ;;
     e2e)
         ensure_image
-        container_run ./tests/run.sh e2e "$@"
+        container_run_root ./tests/run.sh e2e "$@"
+        chown_build_output
         ;;
     all)
         ensure_image
-        container_run ./tests/run.sh all "$@"
+        container_run_root ./tests/run.sh all "$@"
+        chown_build_output
         ;;
     run)
         ensure_image

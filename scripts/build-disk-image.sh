@@ -16,6 +16,10 @@ SECONDARY_BUILD_IDS=()
 if (( $# > 1 )); then
     SECONDARY_BUILD_IDS=("${@:2}")
 fi
+# Phase 2C builds the disk rootfs from the signed local APT repository. Set
+# KOMA_ROOTFS_APT=0 to use the legacy initramfs-tree image path for debugging.
+ROOTFS_APT="${KOMA_ROOTFS_APT:-1}"
+TEST_IMAGE="${KOMA_TEST_IMAGE:-0}"
 
 # shellcheck source=lib/grub-menu.sh
 source "$ROOT/scripts/lib/grub-menu.sh"
@@ -32,6 +36,8 @@ usage() {
     echo "       KOMA_DISK_MANIFEST, KOMA_GRUB_STUB_OUT, KOMA_GRUB_MENU_OUT"
     echo "       KOMA_GRUB_TIMEOUT (default 10), KOMA_GRUB_EXTRA_CMDLINE (appended to every entry)"
     echo "       KOMA_GRUB_DEFAULT_BUILD (default: first build; must be one of the installed builds)"
+    echo "       KOMA_ROOTFS_APT (default 1; 0 uses the legacy initramfs-tree root)"
+    echo "       KOMA_TEST_IMAGE (default 0; 1 installs koma-tests and builds the test rootfs)"
 }
 
 if [[ "${BUILD_ID}" == "--help" || "${BUILD_ID}" == "-h" ]]; then
@@ -77,7 +83,11 @@ for secondary in "${SECONDARY_BUILD_IDS[@]}"; do
     ALL_BUILD_IDS+=("$secondary")
 done
 
-for command in sgdisk mkfs.vfat mke2fs mmd mcopy grub-mkstandalone grub-script-check blkid python3 truncate zstd tar fakeroot; do
+REQUIRED_COMMANDS=(sgdisk mkfs.vfat mke2fs mmd mcopy grub-mkstandalone grub-script-check blkid python3 truncate zstd tar fakeroot)
+if [[ "$ROOTFS_APT" == "1" ]]; then
+    REQUIRED_COMMANDS+=(mmdebstrap sha256sum)
+fi
+for command in "${REQUIRED_COMMANDS[@]}"; do
     if ! command -v "$command" >/dev/null 2>&1; then
         echo "[FAIL] required command is missing: $command"
         exit 1
@@ -130,12 +140,49 @@ fail() {
     exit 1
 }
 
+# Resolve a path inside the staged rootfs without following its absolute
+# compatibility symlinks (/usr, /etc, /var, ...) through the host root.
+resolve_in_rootfs() {
+    local path="$1"
+    local target
+
+    while [[ -L "$path" ]]; do
+        target="$(readlink "$path")"
+        case "$target" in
+            /linux/*) path="$ROOT_STAGE$target" ;;
+            /system/*) path="$ROOT_STAGE$target" ;;
+            /usr/*) path="$ROOT_STAGE/linux/resources/${target#/usr/}" ;;
+            /etc/*) path="$ROOT_STAGE/system/config/${target#/etc/}" ;;
+            /var/*) path="$ROOT_STAGE/system/data/${target#/var/}" ;;
+            /bin/*) path="$ROOT_STAGE/linux/resources/bin/${target#/bin/}" ;;
+            /sbin/*) path="$ROOT_STAGE/linux/resources/bin/${target#/sbin/}" ;;
+            /lib64/*) path="$ROOT_STAGE/linux/resources/lib/${target#/lib64/}" ;;
+            /lib/*) path="$ROOT_STAGE/linux/resources/lib/${target#/lib/}" ;;
+            /boot/*) path="$ROOT_STAGE/linux/boot/${target#/boot/}" ;;
+            /srv/*) path="$ROOT_STAGE/system/data/${target#/srv/}" ;;
+            /tmp/*) path="$ROOT_STAGE/system/temp/${target#/tmp/}" ;;
+            /*) return 1 ;;
+            *) path="$(dirname "$path")/$target" ;;
+        esac
+    done
+    printf '%s\n' "$path"
+}
+
+require_rootfs_binary() {
+    local name="$1"
+    local resolved
+
+    resolved="$(resolve_in_rootfs "$ROOT_STAGE/linux/resources/bin/$name")" \
+        || fail "userland binary is missing from the disk root: $name"
+    [[ -x "$resolved" ]] \
+        || fail "userland binary is missing from the disk root: $name"
+}
+
 # dbus-daemon-launch-helper must be setuid root with group messagebus, exactly
 # like the Debian package post-install step. It does not need the setgid bit:
 # dbus-daemon itself runs as messagebus, so the helper inherits that egid. The
-# GID comes from the image-time group file.
-MESSAGEBUS_GID="$(awk -F: '$1 == "messagebus" { print $3 }' "$ROOT/src/userland/etc/group")"
-[[ -n "$MESSAGEBUS_GID" ]] || fail "messagebus group is missing from src/userland/etc/group"
+# GID is read from the assembled rootfs, because the Debian base and the legacy
+# userland tree may allocate different system GIDs.
 
 require_build_artifacts() {
     local target="$1"
@@ -352,30 +399,68 @@ mmd "${ESP_MTOOLS[@]}" ::EFI ::EFI/BOOT ::EFI/koma
 mcopy -o "${ESP_MTOOLS[@]}" "$WORK_DIR/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI
 mcopy -o "${ESP_MTOOLS[@]}" "$STUB_CFG" ::EFI/koma/grub.cfg
 
-# Assemble the canonical root tree from the initramfs tree plus the persistent
-# directories required by the canonical layout.
+# Assemble the canonical root tree. Phase 2C uses the signed local APT
+# repository and mmdebstrap; KOMA_ROOTFS_APT=0 keeps the legacy initramfs-tree
+# path for debugging and for bisecting packaging problems.
 ROOT_STAGE="$WORK_DIR/root"
+ROOTFS_MANIFEST=""
 mkdir -p "$ROOT_STAGE"
-cp -a "$ROOT/build/output/$BUILD_ID/mvp-initramfs/." "$ROOT_STAGE/"
 
-# The stage-1 initramfs intentionally excludes the large firmware
-# tree. Merge the published firmware stash into the definitive /linux root
-# only. /lib -> /linux/resources/lib makes it visible as /lib/firmware.
-FIRMWARE_STASH="$ROOT/build/output/$BUILD_ID/userland-firmware"
-[[ -d "$FIRMWARE_STASH" ]] \
-    || fail "firmware stash is missing: build/output/$BUILD_ID/userland-firmware"
-mkdir -p "$ROOT_STAGE/linux/resources/lib/firmware"
-cp -a "$FIRMWARE_STASH/." "$ROOT_STAGE/linux/resources/lib/firmware/"
-rm -f "$ROOT_STAGE/linux/resources/lib/firmware/README"
+if [[ "$ROOTFS_APT" == "1" ]]; then
+    log "preparing the Phase 2C apt rootfs"
+    rootfs_args=("${ALL_BUILD_IDS[@]}")
+    if [[ "$TEST_IMAGE" == "1" ]]; then
+        rootfs_args=(--test "${rootfs_args[@]}")
+    fi
+    ROOTFS_PATH="$(KOMA_ROOTFS_TEST="$TEST_IMAGE" \
+        "$ROOT/scripts/build-rootfs.sh" "${rootfs_args[@]}")"
+    [[ -d "$ROOTFS_PATH" ]] \
+        || fail "rootfs builder returned an invalid path: $ROOTFS_PATH"
+    ROOTFS_MANIFEST="$(dirname "$ROOTFS_PATH")/rootfs-manifest.json"
+    [[ -s "$ROOTFS_MANIFEST" ]] \
+        || fail "rootfs manifest is missing: $ROOTFS_MANIFEST"
+    cp -a "$ROOTFS_PATH/." "$ROOT_STAGE/"
+else
+    log "assembling the legacy initramfs-tree rootfs"
+    cp -a "$ROOT/build/output/$BUILD_ID/mvp-initramfs/." "$ROOT_STAGE/"
 
-for binary in komad komasys koma koma-selftest systemd-udevd udevadm modprobe depmod lsmod; do
-    [[ -x "$ROOT_STAGE/linux/resources/bin/$binary" ]] \
-        || fail "userland binary is missing from the disk root: $binary"
+    # The stage-1 initramfs intentionally excludes the large firmware
+    # tree. Merge the published firmware stash into the definitive /linux root
+    # only. /lib -> /linux/resources/lib makes it visible as /lib/firmware.
+    FIRMWARE_STASH="$ROOT/build/output/$BUILD_ID/userland-firmware"
+    [[ -d "$FIRMWARE_STASH" ]] \
+        || fail "firmware stash is missing: build/output/$BUILD_ID/userland-firmware"
+    mkdir -p "$ROOT_STAGE/linux/resources/lib/firmware"
+    cp -a "$FIRMWARE_STASH/." "$ROOT_STAGE/linux/resources/lib/firmware/"
+    rm -f "$ROOT_STAGE/linux/resources/lib/firmware/README"
+fi
+
+for binary in komad komasys koma udevadm modprobe depmod lsmod; do
+    require_rootfs_binary "$binary"
 done
-[[ -s "$ROOT_STAGE/linux/resources/lib/libkmod.so.2" ]] \
-    || fail "libkmod.so.2 is missing from the disk root"
-compgen -G "$ROOT_STAGE/linux/config/udev/rules.d/*.rules" >/dev/null \
-    || fail "upstream udev rules are missing from /linux/config/udev/rules.d"
+if [[ "$TEST_IMAGE" == "1" || "$ROOTFS_APT" != "1" ]]; then
+    require_rootfs_binary koma-selftest
+else
+    [[ ! -e "$ROOT_STAGE/linux/resources/bin/koma-selftest" ]] \
+        || fail "koma-selftest must not be present in the production image"
+fi
+if [[ -x "$ROOT_STAGE/linux/resources/lib/systemd/systemd-udevd" ]] ||
+   [[ -x "$(resolve_in_rootfs "$ROOT_STAGE/linux/resources/lib/systemd/systemd-udevd" 2>/dev/null || true)" ]]; then
+    :
+else
+    fail "systemd-udevd is missing from the disk root"
+fi
+if [[ -s "$ROOT_STAGE/linux/resources/lib/libkmod.so.2" ]]; then
+    :
+elif [[ -s "$ROOT_STAGE/linux/resources/lib/x86_64-linux-gnu/libkmod.so.2" ]]; then
+    :
+else
+    fail "libkmod.so.2 is missing from the disk root"
+fi
+if ! compgen -G "$ROOT_STAGE/linux/config/udev/rules.d/*.rules" >/dev/null &&
+   ! compgen -G "$ROOT_STAGE/linux/resources/lib/udev/rules.d/*.rules" >/dev/null; then
+    fail "udev rules are missing from /linux/config/udev and /linux/resources/lib/udev"
+fi
 [[ -d "$ROOT_STAGE/linux/resources/lib/modules/$BUILD_ID" ]] \
     || fail "primary module catalog is missing from the /linux tree"
 
@@ -391,8 +476,7 @@ mkdir -p \
 chmod 0750 "$ROOT_STAGE/home/koma"
 
 # /etc is a persistent configuration symlink, never a real directory. Its
-# content is produced at image build time from src/userland/etc; there is no
-# runtime seed.
+# content is produced at image build time; there is no runtime seed.
 [[ -L "$ROOT_STAGE/etc" && "$(readlink "$ROOT_STAGE/etc")" == "/system/config" ]] \
     || fail "/etc must be a symlink to /system/config in the disk root"
 for config in passwd group shadow gshadow hostname sudoers shells nsswitch.conf koma/logs.toml \
@@ -404,11 +488,13 @@ done
     || fail "/system/config/udev must point to /linux/config/udev"
 [[ -L "$ROOT_STAGE/system/config/ssl" && "$(readlink "$ROOT_STAGE/system/config/ssl")" == "/linux/resources/lib/ssl" ]] \
     || fail "/system/config/ssl must point to /linux/resources/lib/ssl"
-for binary in coreutils sudo mount umount cfdisk setpriv agetty getty login passwd mke2fs e2fsck mkfs.fat fsck.fat \
+for binary in sudo mount umount cfdisk setpriv agetty getty login passwd mke2fs e2fsck mkfs.fat fsck.fat \
     dbus-daemon dbus-send NetworkManager nmcli iwctl; do
-    [[ -x "$ROOT_STAGE/linux/resources/bin/$binary" ]] \
-        || fail "userland binary is missing from the disk root: $binary"
+    require_rootfs_binary "$binary"
 done
+if [[ "$ROOTFS_APT" != "1" ]]; then
+    require_rootfs_binary coreutils
+fi
 [[ -x "$ROOT_STAGE/linux/resources/libexec/iwd" ]] \
     || fail "iwd is missing from the disk root"
 [[ -s "$ROOT_STAGE/linux/resources/lib/ssl/certs/ca-certificates.crt" ]] \
@@ -425,8 +511,17 @@ compgen -G "$ROOT_STAGE/linux/resources/lib/firmware/iwlwifi-*.ucode" >/dev/null
     || fail "D-Bus launch helper is missing from the disk root"
 
 for build_id in "${ALL_BUILD_IDS[@]}"; do
-    populate_build_cache "$build_id"
-    install_linux_module_catalog "$build_id"
+    if [[ "$ROOTFS_APT" == "1" ]]; then
+        [[ -s "$ROOT_STAGE/linux/resources/lib/modules/$build_id/modules.dep" ]] \
+            || fail "module catalog for $build_id is incomplete under /linux/resources/lib/modules"
+        resolved_vmlinuz="$(resolve_in_rootfs "$ROOT_STAGE/system/data/koma/builds/$build_id/vmlinuz")" \
+            || fail "build registry for $build_id is missing under /system/data/koma/builds"
+        [[ -s "$resolved_vmlinuz" ]] \
+            || fail "build registry for $build_id has no kernel payload"
+    else
+        populate_build_cache "$build_id"
+        install_linux_module_catalog "$build_id"
+    fi
 done
 for build_id in "${ALL_BUILD_IDS[@]}"; do
     [[ -s "$ROOT_STAGE/linux/resources/lib/modules/$build_id/modules.dep" ]] \
@@ -439,6 +534,13 @@ cp "$ROOT/build/output/$BUILD_ID/mvp-initramfs.cpio" "$ROOT_STAGE/linux/boot/ini
 cp "$STUB_CFG" "$ROOT_STAGE/linux/boot/grub-stub.cfg"
 
 cp "$MENU_CFG" "$ROOT_STAGE/system/data/koma/boot/grub.cfg"
+
+# Resolve the messagebus GID from the assembled rootfs. Debian and the legacy
+# userland tree may allocate different system GIDs.
+GROUP_FILE="$ROOT_STAGE/system/config/group"
+[[ -f "$GROUP_FILE" ]] || GROUP_FILE="$ROOT_STAGE/etc/group"
+MESSAGEBUS_GID="$(awk -F: '$1 == "messagebus" { print $3 }' "$GROUP_FILE")"
+[[ -n "$MESSAGEBUS_GID" ]] || fail "messagebus group is missing from the assembled rootfs"
 
 log "writing ext4 KOMA-ROOT ($ROOT_SIZE_BYTES bytes)"
 write_root_filesystem() {
@@ -537,7 +639,8 @@ python3 - \
     "$GRUB_TIMEOUT" \
     "$GRUB_EXTRA_CMDLINE" \
     "$USERLAND_MANIFEST" \
-    "$USERLAND_BASE_MANIFEST" <<'PY'
+    "$USERLAND_BASE_MANIFEST" \
+    "$ROOTFS_MANIFEST" <<'PY'
 import json
 import os
 import sys
@@ -564,6 +667,7 @@ from datetime import datetime, timezone
     grub_extra,
     userland_manifest_path,
     userland_base_manifest_path,
+    rootfs_manifest_path,
 ) = sys.argv[1:]
 
 userland_manifest = None
@@ -575,6 +679,11 @@ userland_base_manifest = None
 if userland_base_manifest_path and os.path.isfile(userland_base_manifest_path):
     with open(userland_base_manifest_path, encoding="utf-8") as handle:
         userland_base_manifest = json.load(handle)
+
+rootfs_manifest = None
+if rootfs_manifest_path and os.path.isfile(rootfs_manifest_path):
+    with open(rootfs_manifest_path, encoding="utf-8") as handle:
+        rootfs_manifest = json.load(handle)
 
 manifest = {
     "schema_version": 1,
@@ -597,6 +706,7 @@ manifest = {
     },
     "userland": userland_manifest,
     "userland_base": userland_base_manifest,
+    "rootfs": rootfs_manifest,
     "partitions": [
         {
             "number": 1,
