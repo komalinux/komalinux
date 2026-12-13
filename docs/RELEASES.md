@@ -23,7 +23,7 @@ Regras:
 - `-vN` só aparece em colisão: a primeira imagem do dia usa o nome base e as
   seguintes recebem `-v2`, `-v3`, ...
 - `KOMA_VERSION` é a versão da **distribuição**, independente do SemVer dos
-  crates `koma`, `komad`, `komasys` e `koma-selftest`.
+  crates `koma`, `komad`, `komasys`, `koma-selftest` e `koma-common`.
 - Enquanto o projeto está na série `0.x`, `KOMA_VERSION` acompanha o marco
   (`0.1`, `0.2`, ...). No congelamento da linha 27, `KOMA_VERSION` passa a
   `27` antes de gerar `27-rc1`; a série `0.x` não continua depois disso.
@@ -32,62 +32,67 @@ Regras:
 
 ## Marcos Planejados (Rumo ao Koma 27)
 
-### `0.1-alpha` — Fundação & Arquitetura Base (Concluído)
+### `0.1-alpha` — Migração limpa e base funcional mínima (Concluído)
 * **Objetivo:** Consolidar o boot mínimo sem `systemd`, o layout canônico
   (`/linux`, `/system`, `/home`) e a supervisão via `komad` (PID 1) com a CLI
   `komasys`.
 * **Critérios de saída:**
-  * [x] Separação de versionamento SemVer independente dos crates (`koma`, `komad`, `komasys`, `koma-selftest`).
+  * [x] Workspace Rust e kernel próprio com módulos assinados.
+  * [x] Initramfs, imagem GPT, `komad` PID 1 e `koma space` validados no QEMU.
+  * [x] Separação de versionamento SemVer independente dos crates (`koma`, `komad`, `komasys`, `koma-selftest`, `koma-common`).
   * [x] Padronização do identificador de builds/imagens via `config/release.env`.
-  * [x] Limpeza final de scripts experimentais legados (Fase 1).
-  * [x] Suíte `koma-selftest` validando boot e supervisão básica no QEMU.
+  * [x] Limpeza final de scripts experimentais legados.
+  * [x] Suíte `koma-selftest` e E2E validando boot e supervisão básica no QEMU.
 
-### `0.2-alpha` — Integração Debian (`apt` / `dpkg`) (Atual)
+### `0.2-alpha` — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (Próximo)
 * **Objetivo:** Colocar `apt`/`dpkg` no controle do userland, transformando
   identidade, kernel e políticas em pacotes, mantendo o Koma sem `systemd`.
+  Dividido em quatro subfases.
 * **Critérios de saída:**
-  * [ ] `koma-base` empacotado (os-release, issue, fontes, pinos, `dpkg-divert` sobre `base-files` e `Provides`).
-  * [ ] `koma-kernel-<versao>` empacotado, com o metapacote `koma-kernel`.
-  * [ ] Pacote `koma-tests` com o `koma-selftest`, instalado apenas em imagens de teste/CI.
-  * [ ] Imagem de produção gerada sem `koma-selftest`.
-  * [ ] `apt`/`dpkg` operando sobre `/linux/resources` e `/system/config`, com `/system/data` como `/var`.
-  * [ ] `apt install`, `apt remove` e `apt upgrade` preservando os symlinks da raiz.
-  * [ ] `systemd`, `systemd-sysv` e `libpam-systemd` bloqueados por pin.
+  * [x] **2A:** `.deb` de `komad`, `koma`, `komasys` e `koma-tests` gerados com versão SemVer + revisão automática (`-1`, `-2`, ...) e validados com `dpkg-deb -I`/`-c`.
+  * [ ] **2B:** `koma-base` (os-release, issue, fontes, pinos, `dpkg-divert` sobre `base-files`) e `koma-kernel-*` + metapacote `koma-kernel` validados com `dpkg-deb -I`/`-e`.
+  * [ ] **2C:** repositório APT local e imagem `koma-0.2-alpha-YYYYMMDD.img` montada via `apt`/`dpkg`, com `KOMA_VERSION=0.2`.
+  * [ ] **2C:** `apt install`, `apt remove`, `apt upgrade` e `dpkg --verify` preservando os symlinks da raiz e sem puxar `systemd`.
+  * [ ] **2D:** chave GPG oficial, `.deb` no GitHub Releases, metadados no GitHub Pages e `apt update`/`apt upgrade` reais em QEMU com rede.
   * [ ] Kernel ativo nunca removido por atualização; builds antigas seguem selecionáveis no GRUB.
-  * [ ] `koma-base` verificável com `dpkg -S` e `dpkg --verify`.
   * [ ] E2E existentes verdes, sem reintroduzir `unlock`, `seed-on-missing` ou `System Space`.
 
-### `0.3-alpha` — Serviços Declarativos
+### `0.3-alpha` — Serviços Declarativos e Controle do `komad`
 * **Objetivo:** Mover a tabela de serviços do Rust do `komad` para arquivos
-  versionados, sem transformar o `komad` em `systemd`.
+  versionados e completar o controle de serviços pelo `komasys`, sem
+  transformar o `komad` em `systemd`.
 * **Critérios de saída:**
   * [ ] Schema estável em `/system/config/koma/services/*.toml` (nome, binário, argumentos, dependências, prontidão, reinício, logs, ambiente e shutdown).
-  * [ ] Configuração inválida gera diagnóstico claro e fallback seguro, sem derrubar o PID 1.
-  * [ ] Pilha D-Bus → iwd → NetworkManager sobe na ordem correta.
-  * [ ] TTYs e logs mantêm o comportamento atual.
+  * [ ] Configuração inválida gera erro claro e fallback seguro, sem derrubar o PID 1.
+  * [ ] `status [serviço]`, `start`, `stop` e `restart` operam pelo socket e refletem o estado real.
+  * [ ] Logs permanecem em arquivo direto em `/system/data/logs`.
+  * [ ] Pilha D-Bus → iwd → NetworkManager sobe na ordem correta; TTYs mantêm o comportamento atual.
   * [ ] Testes unitários cobrem parser, ordem e validação.
 
-### `0.4-alpha` — `komasys` completo
-* **Objetivo:** Transformar o `komasys` em CLI administrativa completa sobre o
-  socket do `komad`.
+### `0.4-alpha` — Usuários, Permissões e Login Completo em Modo Texto
+* **Objetivo:** Tornar o sistema utilizável por contas locais com login textual
+  funcional, sem `systemd`.
 * **Critérios de saída:**
-  * [ ] `status`, `start`, `stop`, `restart` e `logs` operam pelo socket e refletem o estado real.
-  * [ ] `kernel list`, `kernel default` e `kernel verify` validam assinaturas sem instalar pacotes.
-  * [ ] `diag` verifica layout, mounts, `/etc`, `/var`, serviços, `dpkg`/`apt` e pinos quando existirem.
-  * [ ] Comandos removidos continuam rejeitados com código de uso.
+  * [ ] Contas em `/etc/passwd`, `/etc/shadow` e `/etc/group`, com usuário não-root.
+  * [ ] Elevação de privilégio via `sudo`/`doas`.
+  * [ ] Login funcional nos TTYs, hostname, timezone e layout de teclado.
+  * [ ] `koma space` executável com segurança por usuário comum.
 
-### `0.99-beta` — Instalador, ISO & Congelamento de Arquitetura
+### `0.99-beta` — ISO Live e Instalador em Modo Texto
 * **Objetivo:** Sistema instalável em hardware real e VMs com experiência
   completa de primeira instalação.
 * **Critérios de saída:**
-  * [ ] Instalador TUI funcional (particionamento, gravação do sistema, bootloader).
-  * [ ] Geração de ISO híbrida com suporte a `non-free-firmware`.
+  * [ ] ISO híbrida UEFI com suporte a `non-free-firmware`.
+  * [ ] Instalador TUI: seleção de disco, GPT `KOMA-ESP` + `KOMA-ROOT`, base via `apt`/`dpkg`, GRUB e provisionamento inicial (usuário, senha, hostname, fuso, teclado).
   * [ ] Layout `/linux`, `/system` e `/home` congelado; `/system/data` é o armazenamento persistente definitivo.
   * [ ] Nenhuma mudança estrutural pendente no layout e no empacotamento.
 
-### `27-rc1` → `Koma 27` (`release`)
-* **Objetivo:** Primeira release estável oficial da distribuição.
+### `27-rc1` → `Koma 27` (`release`) — Ambiente Gráfico & Desktop
+* **Objetivo:** Primeira release estável oficial da distribuição, com sessão
+  gráfica funcional sem `systemd`.
 * **Critérios de saída:**
+  * [ ] Sessão sem `systemd`: `elogind` + `greetd` no `tty1`, mantendo `tty2`..`tty6` e serial em texto.
+  * [ ] Ambiente desktop padrão XFCE e áudio com PipeWire + WirePlumber.
   * [ ] `KOMA_VERSION=27` e `KOMA_STAGE=rc1`/`rc2`/... em `config/release.env`.
   * [ ] Todos os testes E2E e `koma-selftest` passando em VM e hardware de referência.
   * [ ] Fluxo de atualização via `apt upgrade` validado sem quebra de boot ou remoção de kernel ativo.
@@ -97,11 +102,7 @@ Regras:
 
 ## Backlog sem fase fixa
 
-Itens registrados em [FASES](FASES.md) §6.3, sem marco associado:
+Itens registrados em [FASES](FASES.md) §8, sem marco associado:
 
-- repositório `deb822` de teste (quando o fluxo local de `apt`/`dpkg` estiver estável);
-- drivers out-of-tree casados por Build ID;
-- `komasys diag --audit`;
-- observabilidade do `komad` em JSON;
-- testes de falha de energia e recuperação do `dpkg`;
-- documentação de recuperação passo a passo.
+- testes de falha de energia no QEMU durante `apt`/`dpkg` e recuperação com `dpkg --configure -a`;
+- integração opcional do `koma space` na sessão gráfica.

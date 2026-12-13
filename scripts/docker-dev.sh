@@ -35,6 +35,7 @@ usage: scripts/docker-dev.sh <command> [build-id|args...]
   prepare     rebuild the initramfs for a build
   disk        build the manual GPT disk image for a build
   artifacts   validate the build artifacts
+  deb         build the Rust binary .deb packages
   e2e         run the QEMU E2E suites (uses /dev/kvm when available)
   all         static + artifacts + prepare + e2e
   run ...     run an arbitrary command in the container
@@ -117,6 +118,10 @@ case "$MODE" in
     artifacts)
         ensure_image
         container_run ./tests/run.sh artifacts "$@"
+        ;;
+    deb)
+        ensure_image
+        container_run ./scripts/build-debs.sh "$@"
         ;;
     e2e)
         ensure_image

@@ -5,6 +5,7 @@
 #   make build   # kernel + artefatos + initramfs + imagem GPT
 #   make rebuild # recompila crates + initramfs + imagem (sem kernel)
 #   make test    # suítes E2E no QEMU
+#   make deb     # pacotes .deb dos binários Rust
 #   make run     # boot interativo no host
 #   make all     # check + build + test
 #
@@ -20,6 +21,7 @@ BUILD_OUTPUT := build/output
 DOCKER := ./scripts/docker-dev.sh
 HOST ?= 0
 BUILD_ID ?=
+PKG ?=
 
 export KOMA_CONTAINER_ENGINE
 export KOMA_DEV_IMAGE
@@ -33,6 +35,7 @@ ifeq ($(HOST),1)
   do_artifacts := ./tests/run.sh artifacts
   do_prepare := ./tests/run.sh prepare
   do_disk := ./scripts/build-disk-image.sh
+  do_deb := ./scripts/build-debs.sh
   do_e2e := ./tests/run.sh e2e
 else
   CARGO := $(DOCKER) run cargo
@@ -41,10 +44,11 @@ else
   do_artifacts := $(DOCKER) artifacts
   do_prepare := $(DOCKER) prepare
   do_disk := $(DOCKER) disk
+  do_deb := $(DOCKER) deb
   do_e2e := $(DOCKER) e2e
 endif
 
-.PHONY: help setup hooks release-name check build prepare disk rebuild test run all clean
+.PHONY: help setup hooks release-name check build prepare disk rebuild test deb run all clean
 
 help: ## Mostra esta ajuda
 	@echo "Koma OS — comandos principais"
@@ -87,6 +91,9 @@ rebuild: ## Recompila crates + initramfs + imagem GPT (sem rebuild do kernel)
 
 test: ## Suítes E2E no QEMU (última build por padrão)
 	$(do_e2e) $(if $(BUILD_ID),"$(BUILD_ID)")
+
+deb: ## Pacotes .deb dos binários Rust (PKG=<nome> para um só)
+	$(do_deb) $(PKG)
 
 run: ## Boot interativo no QEMU do host (requer make build)
 	KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --disk $(if $(BUILD_ID),"$(BUILD_ID)")

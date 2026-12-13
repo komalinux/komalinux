@@ -1,6 +1,6 @@
 # Koma OS — Arquitetura Técnica
 
-> **Fase:** 1 — Migração limpa e base funcional mínima.
+> **Fase:** 1 concluída; Fase 2 (`0.2-alpha`) em preparação.
 >
 > **Escopo:** descrever o que já está implementado no `komalinux` nesta fase, as
 > regras que os próximos trabalhos devem respeitar e o modelo alvo de
@@ -33,7 +33,7 @@ O que ainda **não** faz parte desta fase:
 - pacote `koma-base`;
 - kernel empacotado como `.deb`;
 - externalização das definições de serviço do `komad` em arquivos;
-- `komasys start/stop/restart/logs/kernel/diag`;
+- `komasys start/stop/restart/logs`;
 - ISO live, instalador e ambiente gráfico.
 
 Esses itens estão descritos em [FASES.md](FASES.md) e, quando necessário, como
@@ -317,9 +317,9 @@ komasys builds
 - `status`: mostra a build ativa, as builds instaladas e os módulos carregados.
 - `builds`: lista apenas as builds instaladas.
 
-Comandos como `start`, `stop`, `restart`, `logs`, `kernel` e `diag` pertencem à
-próxima etapa de refinamento do `komasys`. Comandos antigos como `unlock`,
-`upgrade` e `rollback` são rejeitados com código de uso.
+Comandos como `start`, `stop`, `restart` e `logs` pertencem à próxima etapa de
+refinamento do `komasys`. Comandos antigos como `unlock`, `upgrade` e
+`rollback` são rejeitados com código de uso.
 
 ---
 
@@ -453,6 +453,7 @@ para esse arquivo.
 | `scripts/build-udev-kmod.sh` | empacota `kmod` e o subconjunto udev do systemd |
 | `scripts/build-userland-base.sh` | empacota uutils, sudo-rs, PAM/shadow, util-linux, e2fsprogs, dbus, iwd, NetworkManager, CA e firmware |
 | `scripts/build-initramfs.sh` | monta a árvore de userland, `/etc`, os binários Rust e o initramfs |
+| `scripts/build-debs.sh` | gera os pacotes `.deb` dos binários Rust com revisão Debian automática |
 | `config/versions.env` | fonte única das versões fixadas de kernel, userland e rede |
 | `scripts/build-disk-image.sh` | monta a imagem GPT, ESP, raiz ext4 e menu GRUB |
 | `scripts/lib/grub-menu.sh` | renderiza o menu GRUB |
@@ -464,7 +465,7 @@ para esse arquivo.
 
 | Teste | Cobertura |
 | --- | --- |
-| `cargo test --workspace` | unidade de `komad`, `komasys`, `koma` e `koma-selftest` |
+| `cargo test --workspace` | unidade de `komad`, `komasys`, `koma`, `koma-selftest` e `koma-common` |
 | `tests/artifacts/run.sh <build-dir>` | manifesto, assinaturas, módulos e config efetiva |
 | `tests/e2e/test-qemu-space.sh` | OverlayFS, namespaces, isolamento do host e bloqueio de space aninhado |
 | `tests/e2e/test-qemu-disk-boot.sh` | GPT, OVMF, GRUB, switch_root, montagens, persistência |
@@ -552,15 +553,16 @@ Regras:
   instalação;
 - `koma-base` deve ser instalado cedo na construção da imagem;
 - o kernel ativo não pode ser removido por uma atualização;
-- `komasys` não instala pacotes; ele apenas diagnostica e seleciona kernel.
+- `komasys` não instala pacotes; ele apenas consulta estado e controla serviços
+  pelo socket.
 
 ### 10.4. Ordem recomendada
 
-1. Empacotar `koma-base` e o kernel versionado.
-2. Criar o pacote `koma-tests` e instalá-lo apenas em imagens de teste/CI.
+1. Empacotar os binários Rust (`koma`, `komad`, `komasys`) e o `koma-tests`.
+2. Empacotar `koma-base` e o kernel versionado.
 3. Integrar `apt`/`dpkg` e validar instalação, remoção e upgrade.
 4. Externalizar as definições de serviço do `komad`.
-5. Refinar o `komasys` (`start/stop/restart/logs/kernel/diag`).
+5. Refinar o `komasys` (`status/start/stop/restart/logs`).
 6. Construir ISO live, instalador e camadas superiores.
 
 ---
@@ -575,8 +577,8 @@ Regras:
 - **Contas:** `shadow` usa hash SHA-512; `sudoers` autoriza o grupo `wheel`.
 - **Sem watchdog gerenciado:** falhas críticas exigem intervenção no bootloader.
 - **Sem remontagem `ro` da base:** `/linux` e `/system` são graváveis nesta
-  fase; controle de integridade será responsabilidade do empacotamento e do
-  `komasys diag` em fases futuras.
+  fase; controle de integridade será responsabilidade do empacotamento e da
+  verificação do `dpkg` em fases futuras.
 
 ---
 

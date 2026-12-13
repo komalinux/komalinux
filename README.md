@@ -4,9 +4,10 @@ Koma OS é uma distribuição Linux com **kernel próprio**, **`komad` como PID 
 e organização canônica em `/linux` (base do sistema), `/system` (configuração,
 estado e dados) e `/home` (usuários).
 
-Este repositório (`komalinux`) inicia a **Fase 1 — Migração limpa e base
-funcional mínima**: apenas o necessário para compilar o kernel, montar o
-userland e a imagem GPT, iniciar no QEMU e validar o fluxo básico.
+Este repositório (`komalinux`) concluiu a **Fase 1 — Migração limpa e base
+funcional mínima** e prepara a **Fase 2 — Integração Debian (`apt`/`dpkg`),
+`koma-base` e repositório de pacotes**. A base atual compila o kernel, monta o
+userland e a imagem GPT, inicia no QEMU e valida o fluxo completo.
 
 > **Especificação:** [docs/ARQUITETURA.md](docs/ARQUITETURA.md)  
 > **Fases e próximos passos:** [docs/FASES.md](docs/FASES.md)
@@ -29,9 +30,10 @@ userland e a imagem GPT, iniciar no QEMU e validar o fluxo básico.
 | Imagem | GPT `KOMA-ESP` (FAT32) + `KOMA-ROOT` (ext4), OVMF/GRUB2 |
 | `/etc` | construído na imagem a partir de `src/userland/etc` |
 
-Ainda **não** fazem parte desta fase: `apt`/`dpkg`, `koma-base`, kernel `.deb`,
-definições de serviço externalizadas, `komasys start/stop/logs/kernel/diag`,
-ISO live, instalador e ambiente gráfico.
+Ainda **não** fazem parte do estado atual: `apt`/`dpkg` operando na imagem,
+`koma-base`, kernel `.deb`, definições de serviço externalizadas, `komasys` com
+controle de serviços (`start`/`stop`/`restart`), ISO live, instalador e
+ambiente gráfico.
 
 ### O que foi descartado do repositório antigo
 
@@ -111,6 +113,7 @@ initramfs, imagem GPT, testes E2E e verificações estáticas rodam no container
 ./scripts/docker-dev.sh build       # compila o kernel e imprime o Build ID
 ./scripts/docker-dev.sh prepare "$BUILD_ID"
 ./scripts/docker-dev.sh disk "$BUILD_ID"
+./scripts/docker-dev.sh deb
 ./scripts/docker-dev.sh e2e "$BUILD_ID"
 ```
 
@@ -132,17 +135,22 @@ make build   # kernel + artefatos + initramfs + imagem GPT
 make prepare # recompila crates + initramfs, reaproveitando o kernel atual
 make disk    # refaz só a imagem GPT a partir da initramfs atual
 make rebuild # crates + initramfs + imagem GPT, sem rebuild do kernel
+make deb     # pacotes .deb dos binários Rust (PKG=<nome> para um só)
 make test    # suítes E2E no QEMU
 make run     # boot interativo no host (após make build ou make rebuild)
 make all     # check + build + test
 make hooks   # instala o pre-commit local em .git/hooks
 ```
 
-Para alterações em `komad`, `komasys`, `koma` ou `koma-selftest`, use
-`make rebuild`: ele valida os artefatos, recompila os crates, recria a initramfs
-e a imagem GPT sem recompilar o kernel. Use `make build` apenas quando o kernel
-ou sua configuração mudarem. `make prepare` e `make disk` permitem executar
-apenas uma das etapas.
+Para alterações em `komad`, `komasys`, `koma`, `koma-selftest` ou `koma-common`,
+use `make rebuild`: ele valida os artefatos, recompila os crates, recria a
+initramfs e a imagem GPT sem recompilar o kernel. Use `make build` apenas quando
+o kernel ou sua configuração mudarem. `make prepare` e `make disk` permitem
+executar apenas uma das etapas.
+
+`make deb` compila os binários Rust e gera `koma`, `komad`, `komasys` e
+`koma-tests` em `build/output/debs`, com revisão Debian automática (`-1`, `-2`,
+...). Use `make deb PKG=koma` para gerar apenas um pacote.
 
 `make release-name` imprime o nome-base da release configurada em
 `config/release.env`; use `OUT=build/output EXT=.img` para obter um caminho de
@@ -159,12 +167,13 @@ make run BUILD_ID=6.18.64-koma.2
 
 ### Versionamento e releases
 
-Os quatro crates (`koma`, `komad`, `komasys` e `koma-selftest`) mantêm versões
-SemVer independentes. O pre-commit chama `scripts/hooks/pre-commit.sh`, que
-executa em ordem alfabética os hooks de `scripts/hooks/pre-commit/`. Se o código
-de um crate mudar sem que a linha `version` do respectivo `Cargo.toml` esteja no
-staging, o hook incrementa o patch (ou usa a versão digitada no terminal). Sem
-`/dev/tty`, o incremento de patch é automático.
+Os cinco crates (`koma`, `komad`, `komasys`, `koma-selftest` e `koma-common`)
+mantêm versões SemVer independentes. O pre-commit chama
+`scripts/hooks/pre-commit.sh`, que executa em ordem alfabética os hooks de
+`scripts/hooks/pre-commit/`. Se o código de um crate mudar sem que a linha
+`version` do respectivo `Cargo.toml` esteja no staging, o hook incrementa o
+patch (ou usa a versão digitada no terminal). Sem `/dev/tty`, o incremento de
+patch é automático.
 
 ```bash
 ./scripts/install-hooks.sh   # ou: make hooks
@@ -281,6 +290,7 @@ komad/          PID 1, supervisor, udev/rede/TTYs, logs, socket, koma space
 koma-selftest/  binário de testes de integração executado no guest
 komasys/        CLI administrativa sobre o socket
 koma/           koma space (OverlayFS + namespaces)
+koma-common/    biblioteca interna compartilhada por komad e koma-selftest
 config/         versões fixadas do kernel/userland/rede e identidade de release
 src/kernel/     fragmento de configuração do kernel
 src/userland/   /etc construído na imagem (sem seed em runtime)
