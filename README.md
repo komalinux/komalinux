@@ -110,11 +110,11 @@ e dados. Não existe `/system/state` nem migração planejada: o layout canônic
 ```
 
 ```text
-/usr   -> /linux/resources    /etc -> /system/config
-/bin   -> /linux/resources/bin  /var -> /system/data
-/sbin  -> /linux/resources/bin  /srv -> /system/data
-/lib   -> /linux/resources/lib  /tmp -> /system/temp
-/lib64 -> /linux/resources/lib  /boot -> /linux/boot
+/usr   -> /linux/resources        /etc -> /system/config
+/bin   -> /linux/resources/bin     /var -> /system/data
+/sbin  -> /linux/resources/sbin    /srv -> /system/data
+/lib   -> /linux/resources/lib     /tmp -> /system/temp
+/lib64 -> /linux/resources/lib64   /boot -> /linux/boot
 /var/run -> /run
 ```
 

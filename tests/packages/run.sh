@@ -233,6 +233,8 @@ for base_deb in "${BASE_MATCHING[@]}"; do
         || fail "$package: /etc/sudoers.d/koma is missing or empty"
     grep -Fq '%wheel ALL=(ALL:ALL) ALL' "$payload/etc/sudoers.d/koma" \
         || fail "$package: /etc/sudoers.d/koma does not authorize wheel"
+    grep -Fq '%sudo ALL=(ALL:ALL) ALL' "$payload/etc/sudoers.d/koma" \
+        || fail "$package: /etc/sudoers.d/koma does not authorize sudo"
 
     [[ -x "$payload/linux/resources/bin/koma-grub-menu" ]] \
         || fail "$package: koma-grub-menu is not executable"

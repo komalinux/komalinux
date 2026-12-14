@@ -65,6 +65,7 @@ check_userland_log() {
     local serial_log="$OUTPUT_DIR/qemu-userland-serial-$label.log"
 
     koma_check_boot_header "$serial_log" "$BUILD_ID"
+    koma_check_serial "$serial_log" "[INFO] config: hostname persistente aplicado no kernel"
     koma_check_serial "$serial_log" "[INFO] config: /etc -> /system/config validated"
     koma_check_serial "$serial_log" "[INFO] mounts: /dev/pts (devpts) e /dev/shm (tmpfs) prontos"
     koma_check_serial "$serial_log" "[INFO] sudo-rs: autenticação de koma, sudo -l e execução privilegiada validadas"

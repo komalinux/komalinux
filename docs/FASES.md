@@ -273,8 +273,17 @@ make test-packages
   `mmdebstrap` para que o cleanup interno do `apt` não siga os symlinks
   absolutos no host. `/usr`, `/etc` e `/var` viram symlinks; `/var` mapeia em
   `/system/data`; `/etc/udev` e `/etc/ssl` viram symlinks para
-  `/linux/config/udev` e `/linux/resources/lib/ssl`; binários de
-  `/usr/sbin` são expostos em `/linux/resources/bin` para o `komad`.
+  `/linux/config/udev` e `/linux/resources/lib/ssl`; `/bin`, `/sbin`, `/lib` e
+  `/lib64` apontam para os mesmos destinos de `/usr`, eliminando o aviso
+  `Unmerged usr` do `apt`/`dpkg`; binários de `/usr/sbin` continuam expostos em
+  `/linux/resources/bin` para o `komad`.
+- A identidade da imagem é fixada em `/system/config/hostname` (`koma`) e
+  `/system/config/hosts` (`127.0.0.1 localhost`, `127.0.1.1 koma`), e o `komad`
+  aplica o hostname persistente no kernel via `sethostname()` durante o boot.
+- O usuário `koma` usa `/bin/bash` e pertence aos grupos `wheel` e `sudo`; o
+  shell do console serial inicia em `/bin/bash` com sessão e terminal
+  controlador próprios (`setsid` + `TIOCSCTTY`), habilitando histórico,
+  autocompletar e `koma space shell` sem o aviso `Cannot set tty process group`.
 - Os pacotes Koma são instalados via `apt`/`dpkg` a partir do repositório local
   no `scripts/lib/rootfs-customize.sh`. `koma-base` é instalado primeiro; o
   kernel usa `KOMA_SKIP_GRUB_UPDATE=1` e o menu é renderizado depois por

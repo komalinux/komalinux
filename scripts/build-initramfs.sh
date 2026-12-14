@@ -81,9 +81,9 @@ for link in \
     "boot:/linux/boot" \
     "etc:/system/config" \
     "bin:/linux/resources/bin" \
-    "sbin:/linux/resources/bin" \
+    "sbin:/linux/resources/sbin" \
     "lib:/linux/resources/lib" \
-    "lib64:/linux/resources/lib" \
+    "lib64:/linux/resources/lib64" \
     "var:/system/data" \
     "srv:/system/data" \
     "tmp:/system/temp"; do
@@ -127,6 +127,11 @@ USERLAND_BASE_DIR="$("$ROOT/scripts/build-userland-base.sh" --print-artifacts)"
     || { echo "[FAIL] userland base artifact tree is missing"; exit 1; }
 cp -a "$USERLAND_BASE_DIR/linux/resources/." "$INITRAMFS_DIR/linux/resources/"
 cp "$USERLAND_BASE_DIR/userland-base-manifest.json" "$OUTPUT_DIR/userland-base-manifest.json"
+# Debian ships the ELF interpreter under /usr/lib64. The legacy userland keeps
+# one flat library directory, so expose it as linux/resources/lib64 to keep the
+# canonical /lib64 -> /linux/resources/lib64 alias working in stage 1 too.
+rm -rf "$INITRAMFS_DIR/linux/resources/lib64"
+ln -s lib "$INITRAMFS_DIR/linux/resources/lib64"
 echo "[INFO] packaged pinned userland base from $USERLAND_BASE_DIR"
 
 # Firmware is large and is not needed by stage 1. Publish it next to the build
@@ -157,7 +162,8 @@ mkdir -p \
 chmod 0440 "$INITRAMFS_DIR/system/config/sudoers"
 chmod 0640 "$INITRAMFS_DIR/system/config/shadow" "$INITRAMFS_DIR/system/config/gshadow"
 chmod 0644 "$INITRAMFS_DIR/system/config/passwd" "$INITRAMFS_DIR/system/config/group" \
-    "$INITRAMFS_DIR/system/config/hostname" "$INITRAMFS_DIR/system/config/shells" \
+    "$INITRAMFS_DIR/system/config/hostname" "$INITRAMFS_DIR/system/config/hosts" \
+    "$INITRAMFS_DIR/system/config/shells" \
     "$INITRAMFS_DIR/system/config/nsswitch.conf" \
     "$INITRAMFS_DIR/system/config/koma/logs.toml" \
     "$INITRAMFS_DIR/system/config/pam.d/login" \

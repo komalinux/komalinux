@@ -82,12 +82,17 @@ especificação alvo neste documento.
 Symlinks de compatibilidade:
 
 ```text
-/usr    -> /linux/resources      /etc   -> /system/config
-/bin    -> /linux/resources/bin   /var   -> /system/data
-/sbin   -> /linux/resources/bin   /srv   -> /system/data
-/lib    -> /linux/resources/lib   /tmp   -> /system/temp
-/lib64  -> /linux/resources/lib   /boot  -> /linux/boot
+/usr    -> /linux/resources        /etc   -> /system/config
+/bin    -> /linux/resources/bin     /var   -> /system/data
+/sbin   -> /linux/resources/sbin    /srv   -> /system/data
+/lib    -> /linux/resources/lib     /tmp   -> /system/temp
+/lib64  -> /linux/resources/lib64   /boot  -> /linux/boot
 ```
+
+`/bin`, `/sbin`, `/lib` e `/lib64` apontam para os mesmos inodes que
+`/usr/bin`, `/usr/sbin`, `/usr/lib` e `/usr/lib64`. Sem esse alinhamento o
+`apt`/`dpkg` do Debian emitem `Unmerged usr` e
+`resolved to a different inode` em toda operação de pacote.
 
 `/system/data` é o armazenamento persistente definitivo de estado, logs, caches
 e dados. Não existe `/system/state` e não há migração planejada; qualquer
@@ -432,8 +437,9 @@ termina, o supervisor o reinicia e registra o evento em
 configuração inicial vem de `src/userland/etc` e é copiada para
 `/system/config` durante `scripts/build-initramfs.sh`. Na imagem de disco da
 Fase 2C, os arquivos são de propriedade do `dpkg`: a base Debian fornece
-`passwd`, `group`, `shadow`, `gshadow`, `hostname`, `shells`, `nsswitch.conf` e
-`pam.d/*`; o `koma-base` fornece `/etc/os-release`, `/etc/issue`, as fontes e
+`passwd`, `group`, `shadow`, `gshadow`, `hostname`, `hosts`, `shells`,
+`nsswitch.conf` e `pam.d/*`; o `koma-base` fornece `/etc/os-release`,
+`/etc/issue`, as fontes e
 pinos do APT, o keyring `/etc/apt/keyrings/koma.gpg`, `/etc/koma/logs.toml` e
 `/etc/sudoers.d/koma`. Não existe cópia automática de defaults nem
 reconciliação de contas em runtime.
@@ -443,7 +449,7 @@ Arquivos mínimos desta fase:
 ```text
 /system/config/
 ├── passwd, group, shadow, gshadow
-├── hostname, shells, nsswitch.conf
+├── hostname, hosts, shells, nsswitch.conf
 ├── sudoers, sudoers.d/koma
 ├── apt/{sources.list.d,preferences.d,keyrings}
 ├── koma/logs.toml
@@ -561,8 +567,8 @@ chave do repositório e o helper compartilhado do Koma:
   ocorre apenas em `remove`/`purge`;
 - bloqueio de `systemd`, `systemd-sysv` e `libpam-systemd` por pin `-1` em
   `/etc/apt/preferences.d/koma-pins`;
-- `/etc/koma/logs.toml` e `/etc/sudoers.d/koma` (política de `wheel` e
-  `secure_path`);
+- `/etc/koma/logs.toml` e `/etc/sudoers.d/koma` (política de `wheel` e `sudo`,
+  além de `secure_path`);
 - `/linux/resources/bin/koma-grub-menu` e a biblioteca POSIX
   `/linux/resources/lib/koma/grub-menu.sh`. O helper fica no `koma-base` para
   permitir múltiplos kernels instalados sem conflito de arquivo.
@@ -662,7 +668,8 @@ de `systemd`.
 - **Manifesto:** Schema v2 assinado com Ed25519; hashes de kernel, initramfs,
   certificado e arquivo de módulos.
 - **Build ID:** `validate_build_id_format` rejeita formatos ambíguos.
-- **Contas:** `shadow` usa hash SHA-512; `sudoers` autoriza o grupo `wheel`.
+- **Contas:** `shadow` usa hash SHA-512; `koma` usa `/bin/bash` e pertence aos
+  grupos `wheel` e `sudo`; `sudoers` autoriza ambos.
 - **Sem watchdog gerenciado:** falhas críticas exigem intervenção no bootloader.
 - **Sem remontagem `ro` da base:** `/linux` e `/system` são graváveis nesta
   fase; o `test-qemu-apt` executa `dpkg --verify` e valida os symlinks após

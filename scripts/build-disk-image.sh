@@ -155,8 +155,8 @@ resolve_in_rootfs() {
             /etc/*) path="$ROOT_STAGE/system/config/${target#/etc/}" ;;
             /var/*) path="$ROOT_STAGE/system/data/${target#/var/}" ;;
             /bin/*) path="$ROOT_STAGE/linux/resources/bin/${target#/bin/}" ;;
-            /sbin/*) path="$ROOT_STAGE/linux/resources/bin/${target#/sbin/}" ;;
-            /lib64/*) path="$ROOT_STAGE/linux/resources/lib/${target#/lib64/}" ;;
+            /sbin/*) path="$ROOT_STAGE/linux/resources/sbin/${target#/sbin/}" ;;
+            /lib64/*) path="$ROOT_STAGE/linux/resources/lib64/${target#/lib64/}" ;;
             /lib/*) path="$ROOT_STAGE/linux/resources/lib/${target#/lib/}" ;;
             /boot/*) path="$ROOT_STAGE/linux/boot/${target#/boot/}" ;;
             /srv/*) path="$ROOT_STAGE/system/data/${target#/srv/}" ;;
@@ -479,7 +479,7 @@ chmod 0750 "$ROOT_STAGE/home/koma"
 # content is produced at image build time; there is no runtime seed.
 [[ -L "$ROOT_STAGE/etc" && "$(readlink "$ROOT_STAGE/etc")" == "/system/config" ]] \
     || fail "/etc must be a symlink to /system/config in the disk root"
-for config in passwd group shadow gshadow hostname sudoers shells nsswitch.conf koma/logs.toml \
+for config in passwd group shadow gshadow hostname hosts sudoers shells nsswitch.conf koma/logs.toml \
     pam.d/login pam.d/sudo pam.d/other; do
     [[ -e "$ROOT_STAGE/system/config/$config" ]] \
         || fail "image-time configuration is missing: $config"

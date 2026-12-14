@@ -84,14 +84,20 @@ move_directory "$rootfs/var" "$rootfs/system/data"
 replace_with_symlink "$rootfs/usr" "/linux/resources"
 replace_with_symlink "$rootfs/etc" "/system/config"
 replace_with_symlink "$rootfs/var" "/system/data"
+# Keep the legacy top-level aliases pointing at exactly the same canonical
+# locations as their /usr counterparts. Debian's apt compares the inodes of
+# /bin vs /usr/bin, /sbin vs /usr/sbin, /lib vs /usr/lib and /lib64 vs
+# /usr/lib64; any mismatch produces the "Unmerged usr" warning on every apt
+# operation. /usr is /linux/resources, so /sbin and /lib64 must resolve to
+# /linux/resources/sbin and /linux/resources/lib64 (not to bin/lib).
 replace_with_symlink "$rootfs/bin" "/linux/resources/bin"
-replace_with_symlink "$rootfs/sbin" "/linux/resources/bin"
+replace_with_symlink "$rootfs/sbin" "/linux/resources/sbin"
 replace_with_symlink "$rootfs/lib" "/linux/resources/lib"
-replace_with_symlink "$rootfs/lib64" "/linux/resources/lib"
+replace_with_symlink "$rootfs/lib64" "/linux/resources/lib64"
 
 # Debian stores the ELF interpreter under /usr/lib64 (a relative symlink into
-# /usr/lib/x86_64-linux-gnu). The canonical /lib64 link points to
-# /linux/resources/lib, so expose the interpreter there as well.
+# /usr/lib/x86_64-linux-gnu). Keep it reachable through /lib as well, since
+# some prebuilt binaries still name /lib/ld-linux-x86-64.so.2 explicitly.
 if [[ -e "$rootfs/linux/resources/lib64/ld-linux-x86-64.so.2" ]]; then
     ln -sfn ../lib64/ld-linux-x86-64.so.2 \
         "$rootfs/linux/resources/lib/ld-linux-x86-64.so.2"
@@ -147,7 +153,9 @@ fi
 mkdir -p "$ssl_target"
 ln -sfn /linux/resources/lib/ssl "$rootfs/system/config/ssl"
 
-# komad and the E2E suite address binaries through /linux/resources/bin.
+# komad and the E2E suite address binaries through /linux/resources/bin, while
+# the packages install them under /usr/sbin (now /linux/resources/sbin). Keep
+# both names working without moving the dpkg-owned files.
 if [[ -d "$rootfs/linux/resources/sbin" ]]; then
     for entry in "$rootfs/linux/resources/sbin"/*; do
         name="${entry##*/}"

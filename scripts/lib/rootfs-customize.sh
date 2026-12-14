@@ -109,19 +109,33 @@ EOF
 
     cat <<'EOF'
 
-# Temporary development account used by the QEMU E2E suites.
+# Development account used by the QEMU E2E suites. bash is the default
+# interactive shell so history and completion work on the serial console and
+# on tty1..tty6 (login executes the passwd shell). The sudo group mirrors the
+# Debian convention and is authorized by /etc/sudoers.d/koma together with the
+# historical wheel group.
 getent group wheel >/dev/null 2>&1 || groupadd -r wheel
 getent group netdev >/dev/null 2>&1 || groupadd -r netdev
+getent group sudo >/dev/null 2>&1 || groupadd -r sudo
 getent group koma >/dev/null 2>&1 || groupadd -g 1000 koma
 if ! getent passwd koma >/dev/null 2>&1; then
-    useradd -u 1000 -g 1000 -G adm,audio,video,input,netdev,wheel \
-        -m -d /home/koma -s /bin/sh koma
+    useradd -u 1000 -g 1000 -G adm,audio,video,input,netdev,wheel,sudo \
+        -m -d /home/koma -s /bin/bash koma
 fi
+usermod -s /bin/bash koma
+usermod -aG adm,audio,video,input,netdev,wheel,sudo koma
 usermod -p "$(openssl passwd -6 koma)" koma
 chmod 0750 /home/koma
 chown 1000:1000 /home/koma
 
-[ -s /etc/hostname ] || printf 'koma\n' > /etc/hostname
+# The mmdebstrap base inherits the container hostname (for example the Docker
+# container ID). Always pin the image identity and provide a local hosts entry
+# so sudo does not emit "unable to resolve host".
+printf 'koma\n' > /etc/hostname
+cat > /etc/hosts <<'HOSTS'
+127.0.0.1 localhost
+127.0.1.1 koma
+HOSTS
 
 dpkg --configure -a
 EOF

@@ -266,6 +266,7 @@ cache_is_valid() {
     [[ -s "$ARTIFACT_DIR/linux/resources/lib/ld-linux-x86-64.so.2" ]] || return 1
     [[ -d "$ARTIFACT_DIR/linux/resources/lib/security" ]] || return 1
     [[ -L "$ARTIFACT_DIR/linux/resources/sbin" ]] || return 1
+    [[ -L "$ARTIFACT_DIR/linux/resources/lib64" ]] || return 1
     python3 - "$MANIFEST" "$BUILD_CONFIG_SHA256" <<'PY'
 import json
 import sys
@@ -555,6 +556,10 @@ assemble_artifacts() {
     # PAM helpers and some shadow tools resolve /usr/sbin explicitly. /usr is
     # an alias for /linux/resources, so expose the same binaries under sbin.
     ln -sfn bin "$resources/sbin"
+    # The dynamic loader is addressed as /lib64/ld-linux-x86-64.so.2. Keep
+    # /linux/resources/lib64 pointing at the flat library directory so the
+    # canonical /lib64 alias stays valid in the legacy userland tree.
+    ln -sfn lib "$resources/lib64"
 
     # Verify that the assembled tree is self-consistent before it is cached.
     local loader="$resources/lib/ld-linux-x86-64.so.2"

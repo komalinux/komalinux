@@ -100,16 +100,20 @@ O console deve mostrar, em ordem aproximada:
 - `[INFO] network: ...` para D-Bus, iwd e NetworkManager;
 - `[INFO] tty: supervisão ativa em tty1..tty6`;
 - `[INFO] komad listening on /run/koma/komad.sock`;
-- `[INFO] launching interactive shell on serial console`.
+- `[INFO] launching interactive shell (/bin/bash) on serial console`.
 
-O prompt do console serial é um shell **root** iniciado pelo `komad`:
+O prompt do console serial é um shell **root** `/bin/bash` iniciado pelo
+`komad`, com sessão e terminal controlador próprios (`setsid` + `TIOCSCTTY`).
+Isso habilita histórico, setas, `Tab` e o uso de `koma space shell`:
 
 ```text
 koma#
 ```
 
 Isso é diferente da conta `koma`: o console serial não passa por `login`. A
-conta `koma`/`koma` existe para os TTYs, `su` e `sudo` (seção 9).
+conta `koma`/`koma` usa `/bin/bash` e existe para os TTYs, `su` e `sudo`
+(seção 9). O hostname padrão da imagem é `koma` e `/etc/hosts` contém
+`127.0.1.1 koma`.
 
 Antes dos comandos seguintes, defina o Build ID dentro da VM:
 
@@ -363,9 +367,9 @@ sudo id
 exit
 ```
 
-A senha inicial de `koma` é `koma`. O `sudoers.d/koma` autoriza o grupo
-`wheel`, e `koma` pertence a `adm`, `audio`, `video`, `input`, `netdev` e
-`wheel`.
+A senha inicial de `koma` é `koma`. O `sudoers.d/koma` autoriza os grupos
+`wheel` e `sudo`, e `koma` pertence a `adm`, `audio`, `video`, `input`,
+`netdev`, `wheel` e `sudo`.
 
 Alternativa não interativa para executar como `koma`:
 

@@ -427,6 +427,7 @@ EOF
     cat > "$package_root/etc/sudoers.d/koma" <<'EOF'
 Defaults secure_path="/linux/resources/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 %wheel ALL=(ALL:ALL) ALL
+%sudo ALL=(ALL:ALL) ALL
 EOF
 
     install -D -m 0755 "$ROOT/scripts/koma-grub-menu.sh" \
