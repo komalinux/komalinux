@@ -739,16 +739,16 @@ fn check_accounts() -> Result<(), String> {
     if uid != 1000 || gid != 1000 {
         return Err(format!("koma has uid={uid} gid={gid}, expected 1000/1000"));
     }
-    if fields[5] != "/home/koma" || fields[6] != "/bin/sh" {
+    if fields[5] != "/home/koma" || fields[6] != "/bin/bash" {
         return Err(format!(
-            "koma home/shell are {} and {}, expected /home/koma and /bin/sh",
+            "koma home/shell are {} and {}, expected /home/koma and /bin/bash",
             fields[5], fields[6]
         ));
     }
 
     let group = fs::read_to_string("/system/config/group")
         .map_err(|error| format!("cannot read /system/config/group: {error}"))?;
-    for name in ["audio", "video", "input", "netdev", "wheel", "adm"] {
+    for name in ["audio", "video", "input", "netdev", "wheel", "sudo", "adm"] {
         if !group
             .lines()
             .any(|line| line.split(':').next() == Some(name))
@@ -774,10 +774,13 @@ fn check_accounts() -> Result<(), String> {
     let sudoers = fs::read_to_string("/system/config/sudoers")
         .map_err(|error| format!("cannot read /system/config/sudoers: {error}"))?;
     let sudoers_dropin = fs::read_to_string("/system/config/sudoers.d/koma").unwrap_or_default();
-    if !sudoers.contains("%wheel ALL=(ALL:ALL) ALL")
-        && !sudoers_dropin.contains("%wheel ALL=(ALL:ALL) ALL")
-    {
+    let wheel_policy = "%wheel ALL=(ALL:ALL) ALL";
+    if !sudoers.contains(wheel_policy) && !sudoers_dropin.contains(wheel_policy) {
         return Err("/etc/sudoers does not authorize the wheel group".to_string());
+    }
+    let sudo_policy = "%sudo ALL=(ALL:ALL) ALL";
+    if !sudoers.contains(sudo_policy) && !sudoers_dropin.contains(sudo_policy) {
+        return Err("/etc/sudoers does not authorize the sudo group".to_string());
     }
 
     let home = fs::metadata("/home/koma")
@@ -1141,7 +1144,7 @@ fn check_coreutils() -> Result<(), String> {
     if !id.contains("uid=1000(koma)") {
         return Err(format!("id koma returned unexpected output: {id}"));
     }
-    for group in ["audio", "video", "input", "netdev", "wheel"] {
+    for group in ["audio", "video", "input", "netdev", "wheel", "sudo"] {
         if !id.contains(&format!("({group})")) {
             return Err(format!("id koma does not include the {group} group: {id}"));
         }
@@ -1174,6 +1177,7 @@ fn check_userland_config() -> Result<(), String> {
         ("shadow", 0o640),
         ("gshadow", 0o640),
         ("hostname", 0o644),
+        ("hosts", 0o644),
         ("sudoers", 0o440),
         ("shells", 0o644),
         ("nsswitch.conf", 0o644),
@@ -1199,6 +1203,15 @@ fn check_userland_config() -> Result<(), String> {
             ));
         }
     }
+    let hosts = fs::read_to_string("/system/config/hosts")
+        .map_err(|error| format!("cannot read /system/config/hosts: {error}"))?;
+    for expected in ["127.0.0.1 localhost", "127.0.1.1 koma"] {
+        if !hosts.lines().any(|line| line.trim() == expected) {
+            return Err(format!(
+                "/system/config/hosts is missing the entry '{expected}': {hosts}"
+            ));
+        }
+    }
     let udev = fs::read_link("/system/config/udev")
         .map_err(|error| format!("/etc/udev is not a symlink: {error}"))?;
     if udev != Path::new("/linux/config/udev") {
@@ -1212,6 +1225,21 @@ fn check_userland_config() -> Result<(), String> {
     check_sudo_rs()?;
     check_disk_tools()?;
     Ok(())
+}
+
+fn current_kernel_hostname() -> Result<String, String> {
+    let mut buffer = [0u8; 256];
+    if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } != 0 {
+        return Err(format!(
+            "cannot read the kernel hostname: {}",
+            io::Error::last_os_error()
+        ));
+    }
+    let length = buffer
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(buffer.len());
+    Ok(String::from_utf8_lossy(&buffer[..length]).into_owned())
 }
 
 fn run_userland_selftest(suite: &str) {
@@ -1246,6 +1274,19 @@ fn run_userland_selftest(suite: &str) {
 
         match phase {
             "boot1" => {
+                let hostname = fs::read_to_string(USERLAND_SELFTEST_HOSTNAME_FILE)
+                    .map_err(|error| format!("cannot read the image hostname: {error}"))?;
+                if hostname.trim() != "koma" {
+                    return Err(format!(
+                        "the image hostname is not the koma default: {hostname:?}"
+                    ));
+                }
+                let kernel_hostname = current_kernel_hostname()?;
+                if kernel_hostname != "koma" {
+                    return Err(format!(
+                        "komad did not apply /system/config/hostname at boot: kernel={kernel_hostname:?}"
+                    ));
+                }
                 write_atomic(
                     Path::new(USERLAND_SELFTEST_HOSTNAME_FILE),
                     format!("{USERLAND_SELFTEST_HOSTNAME_VALUE}\n").as_bytes(),
@@ -1254,7 +1295,9 @@ fn run_userland_selftest(suite: &str) {
                 unsafe {
                     libc::sync();
                 }
-                println!("[INFO] userland: marcador persistente criado no boot1");
+                println!(
+                    "[INFO] userland: hostname koma aplicado no kernel e marcador criado no boot1"
+                );
             }
             "boot2" => {
                 let hostname = fs::read_to_string(USERLAND_SELFTEST_HOSTNAME_FILE)
@@ -1264,11 +1307,19 @@ fn run_userland_selftest(suite: &str) {
                         "the persistent hostname was not preserved: {hostname:?}"
                     ));
                 }
+                let kernel_hostname = current_kernel_hostname()?;
+                if kernel_hostname != USERLAND_SELFTEST_HOSTNAME_VALUE {
+                    return Err(format!(
+                        "komad did not apply the persisted hostname at boot: kernel={kernel_hostname:?}"
+                    ));
+                }
                 write_atomic(Path::new(USERLAND_SELFTEST_HOSTNAME_FILE), b"koma\n")?;
                 fs::remove_file(USERLAND_SELFTEST_MARKER).map_err(|error| {
                     format!("cannot remove the userland selftest marker: {error}")
                 })?;
-                println!("[INFO] userland: hostname e marcador preservados no boot2");
+                println!(
+                    "[INFO] userland: hostname aplicado no kernel e marcador preservados no boot2"
+                );
             }
             _ => unreachable!(),
         }
@@ -1903,12 +1954,20 @@ fn run_apt_koma(args: &[&str]) -> Result<String, String> {
         .args(args)
         .output()
         .map_err(|error| format!("cannot execute apt-get {}: {error}", args.join(" ")))?;
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stderr.contains("Unmerged usr") || stderr.contains("resolved to a different inode") {
+        return Err(format!(
+            "apt-get {} emitted an unmerged-/usr warning: {}",
+            args.join(" "),
+            stderr.trim()
+        ));
+    }
     if !output.status.success() {
         return Err(format!(
             "apt-get {} failed: {} {}",
             args.join(" "),
             String::from_utf8_lossy(&output.stdout).trim(),
-            String::from_utf8_lossy(&output.stderr).trim()
+            stderr.trim()
         ));
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
@@ -1920,6 +1979,23 @@ fn expect_root_symlink(path: &str, target: &str) -> Result<(), String> {
         return Err(format!(
             "{path} points to {}, expected {target}",
             link.display()
+        ));
+    }
+    Ok(())
+}
+
+fn expect_same_inode(left: &str, right: &str) -> Result<(), String> {
+    let left_metadata =
+        fs::metadata(left).map_err(|error| format!("cannot stat {left}: {error}"))?;
+    let right_metadata =
+        fs::metadata(right).map_err(|error| format!("cannot stat {right}: {error}"))?;
+    if left_metadata.dev() != right_metadata.dev() || left_metadata.ino() != right_metadata.ino() {
+        return Err(format!(
+            "{left} and {right} resolve to different inodes ({}/{} vs {}/{})",
+            left_metadata.dev(),
+            left_metadata.ino(),
+            right_metadata.dev(),
+            right_metadata.ino()
         ));
     }
     Ok(())
@@ -1942,16 +2018,25 @@ fn run_apt_selftest(suite: &str) {
             ("/etc", "/system/config"),
             ("/var", "/system/data"),
             ("/bin", "/linux/resources/bin"),
-            ("/sbin", "/linux/resources/bin"),
+            ("/sbin", "/linux/resources/sbin"),
             ("/lib", "/linux/resources/lib"),
-            ("/lib64", "/linux/resources/lib"),
+            ("/lib64", "/linux/resources/lib64"),
             ("/boot", "/linux/boot"),
             ("/srv", "/system/data"),
             ("/tmp", "/system/temp"),
         ] {
             expect_root_symlink(path, target)?;
         }
+        for (alias, canonical) in [
+            ("/bin", "/usr/bin"),
+            ("/sbin", "/usr/sbin"),
+            ("/lib", "/usr/lib"),
+            ("/lib64", "/usr/lib64"),
+        ] {
+            expect_same_inode(alias, canonical)?;
+        }
         println!("[INFO] apt: canonical root symlinks preservados");
+        println!("[INFO] apt: merged-usr alinhado (bin, sbin, lib e lib64)");
 
         for package in ["systemd", "systemd-sysv", "libpam-systemd"] {
             if dpkg_package_installed(package)? {
@@ -2017,8 +2102,20 @@ fn run_apt_selftest(suite: &str) {
             ("/usr", "/linux/resources"),
             ("/etc", "/system/config"),
             ("/var", "/system/data"),
+            ("/bin", "/linux/resources/bin"),
+            ("/sbin", "/linux/resources/sbin"),
+            ("/lib", "/linux/resources/lib"),
+            ("/lib64", "/linux/resources/lib64"),
         ] {
             expect_root_symlink(path, target)?;
+        }
+        for (alias, canonical) in [
+            ("/bin", "/usr/bin"),
+            ("/sbin", "/usr/sbin"),
+            ("/lib", "/usr/lib"),
+            ("/lib64", "/usr/lib64"),
+        ] {
+            expect_same_inode(alias, canonical)?;
         }
         if dpkg_package_installed("systemd")? {
             return Err("apt operations pulled systemd".to_string());
@@ -2088,9 +2185,9 @@ const COMPAT_SYMLINKS: &[(&str, &str)] = &[
     ("/boot", "/linux/boot"),
     ("/etc", "/system/config"),
     ("/bin", "/linux/resources/bin"),
-    ("/sbin", "/linux/resources/bin"),
+    ("/sbin", "/linux/resources/sbin"),
     ("/lib", "/linux/resources/lib"),
-    ("/lib64", "/linux/resources/lib"),
+    ("/lib64", "/linux/resources/lib64"),
     ("/var", "/system/data"),
     ("/srv", "/system/data"),
     ("/tmp", "/system/temp"),

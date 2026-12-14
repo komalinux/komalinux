@@ -304,9 +304,9 @@ const COMPATIBILITY_SYMLINKS: [(&str, &str); 10] = [
     ("boot", "/linux/boot"),
     ("etc", "/system/config"),
     ("bin", "/linux/resources/bin"),
-    ("sbin", "/linux/resources/bin"),
+    ("sbin", "/linux/resources/sbin"),
     ("lib", "/linux/resources/lib"),
-    ("lib64", "/linux/resources/lib"),
+    ("lib64", "/linux/resources/lib64"),
     ("var", "/system/data"),
     ("srv", "/system/data"),
     ("tmp", "/system/temp"),
@@ -576,10 +576,29 @@ fn space_prompt(name: &str) -> String {
     })
 }
 
+/// Quote a value for a POSIX shell single-quoted string.
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// Reapply the Koma prompt before every bash prompt. Debian's
+/// /etc/bash.bashrc and the user's ~/.bashrc both overwrite PS1 during startup,
+/// so a plain PS1 environment variable would lose both the serial-console
+/// prompt and the [space:<name>] marker. PROMPT_COMMAND is not touched by
+/// those files and keeps interactive history/completion/aliases intact.
+fn prompt_command(prompt: &str) -> String {
+    format!("PS1={}", shell_single_quote(prompt))
+}
+
 fn space_child_environment(name: &str, interactive_shell: bool) -> Vec<(OsString, OsString)> {
     let mut environment = vec![(OsString::from("KOMA_SPACE"), OsString::from(name))];
     if interactive_shell {
-        environment.push((OsString::from("PS1"), OsString::from(space_prompt(name))));
+        let prompt = space_prompt(name);
+        environment.push((
+            OsString::from("PROMPT_COMMAND"),
+            OsString::from(prompt_command(&prompt)),
+        ));
+        environment.push((OsString::from("PS1"), OsString::from(prompt)));
     }
     environment
 }
@@ -1598,6 +1617,20 @@ mod tests {
         assert!(!space_child_environment("dev", false)
             .iter()
             .any(|(key, _)| key == "PS1"));
+        let interactive = space_child_environment("dev", true);
+        assert!(interactive
+            .iter()
+            .any(|(key, value)| key == "PS1" && value.to_string_lossy().contains("[space:dev]")));
+        assert!(interactive.iter().any(|(key, value)| {
+            key == "PROMPT_COMMAND" && value.to_string_lossy().starts_with("PS1=")
+        }));
+    }
+
+    #[test]
+    fn test_prompt_command_quotes_single_quotes() {
+        assert_eq!(shell_single_quote("koma"), "'koma'");
+        assert_eq!(shell_single_quote("a'b"), r"'a'\''b'");
+        assert_eq!(prompt_command("a'b"), r"PS1='a'\''b'");
     }
 
     #[test]

@@ -31,6 +31,13 @@ const SYSTEM_DATA_ROOT: &str = "/system/data";
 const SERVICE_LOG_POLICY: &str = "/system/config/koma/logs.toml";
 const AGETTY_BINARY: &str = "/linux/resources/bin/agetty";
 const GETTY_BINARY: &str = "/linux/resources/bin/getty";
+const BASH_BINARY: &str = "/bin/bash";
+const SH_BINARY: &str = "/bin/sh";
+const BUSYBOX_BINARY: &str = "/bin/busybox";
+const SERIAL_CONSOLE_DEVICE: &str = "/dev/ttyS0";
+const SERIAL_CONSOLE_PATH: &[u8] = b"/dev/ttyS0\0";
+const PERSISTENT_HOSTNAME: &str = "/system/config/hostname";
+const HOST_NAME_MAX: usize = 64;
 
 const DBUS_DAEMON_BINARY: &str = "/linux/resources/bin/dbus-daemon";
 const IWD_BINARY: &str = "/linux/resources/libexec/iwd";
@@ -97,46 +104,71 @@ struct DaemonState {
     paths: StatePaths,
 }
 
+/// Give the interactive console shell a real session and controlling
+/// terminal. Without TIOCSCTTY bash has no foreground terminal, so job control,
+/// history, completion and `koma space shell` print "Cannot set tty process
+/// group" or silently fail.
+unsafe fn attach_console_terminal(device: &'static [u8]) -> io::Result<()> {
+    if libc::setsid() < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = libc::open(device.as_ptr().cast(), libc::O_RDWR | libc::O_NOCTTY);
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if libc::ioctl(fd, libc::TIOCSCTTY, 0) != 0 {
+        let error = io::Error::last_os_error();
+        libc::close(fd);
+        return Err(error);
+    }
+    for target in [0, 1, 2] {
+        if libc::dup2(fd, target) < 0 {
+            let error = io::Error::last_os_error();
+            libc::close(fd);
+            return Err(error);
+        }
+    }
+    if fd > 2 {
+        libc::close(fd);
+    }
+    // setsid made this process the session leader; make its process group the
+    // foreground group of the newly acquired controlling terminal.
+    let _ = libc::tcsetpgrp(0, libc::getpgrp());
+    Ok(())
+}
+
 fn run_manual_shell() {
-    let shell = if Path::new("/bin/sh").exists() {
-        "/bin/sh"
+    let (shell, args): (&str, &[&str]) = if Path::new(BASH_BINARY).exists() {
+        (BASH_BINARY, &[])
+    } else if Path::new(SH_BINARY).exists() {
+        (SH_BINARY, &[])
     } else {
-        "/bin/busybox"
+        (BUSYBOX_BINARY, &["sh"])
     };
 
     let effective_path = resolve_effective_path();
-    println!("[INFO] launching interactive shell on serial console");
+    println!("[INFO] launching interactive shell ({shell}) on serial console");
     for _ in 0..10 {
-        if Path::new("/dev/ttyS0").exists() {
+        if Path::new(SERIAL_CONSOLE_DEVICE).exists() {
             break;
         }
         std::thread::sleep(Duration::from_millis(50));
     }
     let mut command = Command::new(shell);
-    if shell.ends_with("busybox") {
-        command.arg("sh");
-    }
+    command.args(args);
     command.env("PATH", &effective_path);
     command.env("TERM", "linux");
+    command.env("SHELL", shell);
+    command.env("HOME", "/root");
     command.env("PS1", "koma# ");
+    // Debian's /etc/bash.bashrc overwrites PS1 with user@host:cwd. Reassert the
+    // documented Koma console prompt before every command without disabling
+    // the system/user bashrc (history and completion stay intact).
+    command.env("PROMPT_COMMAND", "PS1='koma# '");
     unsafe {
-        command.pre_exec(|| {
-            if libc::setsid() < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            let serial = b"/dev/ttyS0\0";
-            let fd = libc::open(serial.as_ptr().cast(), libc::O_RDWR);
-            if fd >= 0 {
-                libc::dup2(fd, 0);
-                libc::dup2(fd, 1);
-                libc::dup2(fd, 2);
-                if fd > 2 {
-                    libc::close(fd);
-                }
-            }
-            Ok(())
-        });
+        command.pre_exec(|| attach_console_terminal(SERIAL_CONSOLE_PATH));
     }
+
     match command.spawn() {
         Ok(mut child) => {
             let _ = child.wait();
@@ -739,6 +771,57 @@ fn ensure_machine_id(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+/// Read the persistent image hostname without rewriting it. The value is
+/// stored in /system/config/hostname (= /etc/hostname) and may have been
+/// changed by the user or by an E2E suite since the previous boot.
+fn read_persistent_hostname(path: &Path) -> Result<Option<String>, String> {
+    let contents = match fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    let value = contents.lines().next().unwrap_or("").trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    if value.len() > HOST_NAME_MAX {
+        return Err(format!(
+            "{} is longer than {HOST_NAME_MAX} bytes",
+            path.display()
+        ));
+    }
+    if value
+        .bytes()
+        .any(|byte| !(byte.is_ascii_alphanumeric() || b"._-".contains(&byte)))
+    {
+        return Err(format!(
+            "{} contains characters that are not valid in a hostname",
+            path.display()
+        ));
+    }
+    Ok(Some(value.to_string()))
+}
+
+/// Apply /system/config/hostname to the kernel UTS namespace. This runs before
+/// the supervisor and the network stack, so sudo, DHCP and D-Bus all see the
+/// image identity instead of the host/container hostname captured by
+/// mmdebstrap.
+fn apply_persistent_hostname(path: &Path) -> Result<bool, String> {
+    let Some(name) = read_persistent_hostname(path)? else {
+        return Ok(false);
+    };
+    let value = CString::new(name.as_str())
+        .map_err(|error| format!("invalid hostname in {}: {error}", path.display()))?;
+    if unsafe { libc::sethostname(value.as_ptr(), name.len()) } != 0 {
+        return Err(format!(
+            "cannot set hostname from {}: {}",
+            path.display(),
+            io::Error::last_os_error()
+        ));
+    }
+    Ok(true)
+}
+
 fn ensure_network_state_directories() -> Result<(), String> {
     for (path, mode) in [
         ("/system/data/lib", 0o755),
@@ -855,6 +938,11 @@ fn initialize_runtime_config() -> Result<(), String> {
     ensure_var_run_alias(Path::new(SYSTEM_DATA_ROOT))?;
     if ensure_machine_id(&config_root.join("machine-id"))? {
         println!("[INFO] config: machine-id generated in /system/config/machine-id");
+    }
+    if apply_persistent_hostname(Path::new(PERSISTENT_HOSTNAME))? {
+        println!("[INFO] config: hostname persistente aplicado no kernel");
+    } else {
+        println!("[WARN] config: hostname persistente ausente; hostname do kernel preservado");
     }
     println!("[INFO] config: /etc -> /system/config validated");
     println!("[INFO] config: /var/run -> /run validated");
@@ -1412,6 +1500,35 @@ mod tests {
         let policy = load_log_policy(&path);
         assert_eq!(policy.max_bytes, DEFAULT_LOG_MAX_BYTES);
         assert_eq!(policy.retention, 0);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn persistent_hostname_is_trimmed_and_validated() {
+        let root = temp_root("hostname");
+        let path = root.join("hostname");
+        assert_eq!(read_persistent_hostname(&path).unwrap(), None);
+
+        fs::write(&path, "koma\n").unwrap();
+        assert_eq!(
+            read_persistent_hostname(&path).unwrap(),
+            Some("koma".to_string())
+        );
+
+        fs::write(&path, "  koma-lab  \nextra\n").unwrap();
+        assert_eq!(
+            read_persistent_hostname(&path).unwrap(),
+            Some("koma-lab".to_string())
+        );
+
+        fs::write(&path, "\n").unwrap();
+        assert_eq!(read_persistent_hostname(&path).unwrap(), None);
+
+        fs::write(&path, "bad host\n").unwrap();
+        assert!(read_persistent_hostname(&path).is_err());
+
+        fs::write(&path, format!("{}\n", "a".repeat(HOST_NAME_MAX + 1))).unwrap();
+        assert!(read_persistent_hostname(&path).is_err());
         fs::remove_dir_all(root).unwrap();
     }
 
