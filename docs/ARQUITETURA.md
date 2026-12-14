@@ -1,6 +1,6 @@
 # Koma OS — Arquitetura Técnica
 
-> **Fase:** 1 concluída; Fase 2 em andamento (2A, 2B e 2C concluídas; 2D próxima).
+> **Fase:** 1 concluída; Fase 2 em andamento (2A, 2B e 2C concluídas; 2D planejada).
 >
 > **Escopo:** descrever o que já está implementado no `komalinux` nesta fase, as
 > regras que os próximos trabalhos devem respeitar e o modelo alvo de
@@ -32,7 +32,7 @@ Nesta fase, o sistema já é capaz de:
 
 O que ainda **não** faz parte desta fase:
 
-- repositório remoto e atualização pela internet (Fase 2D);
+- repositório remoto e atualização pela internet (Fase 2D, planejada);
 - externalização das definições de serviço do `komad` em arquivos;
 - `komasys start/stop/restart/logs`;
 - ISO live, instalador e ambiente gráfico.
@@ -490,7 +490,7 @@ para esse arquivo.
 | `scripts/build-initramfs.sh` | monta a árvore de userland, `/etc`, os binários Rust e o initramfs |
 | `scripts/build-debs.sh` | gera `koma-base` e os pacotes `.deb` dos binários Rust com revisão Debian automática |
 | `scripts/build-kernel-deb.sh` | gera o kernel versionado por Build ID e o metapacote `koma-kernel` |
-| `scripts/build-apt-repo.sh` | gera e assina o repositório APT local (`Packages`, `Release`, `InRelease`) |
+| `scripts/build-apt-repo.sh` | gera e assina o repositório APT (`Packages`, `Release`, `InRelease`); usado localmente na 2C e reutilizado no remoto da 2D |
 | `scripts/lib/apt-key.sh` | cria/reutiliza a chave GPG de teste fora do Git e exporta a chave pública |
 | `scripts/build-rootfs.sh` | monta o rootfs Debian via `mmdebstrap` e instala os pacotes Koma com `apt`/`dpkg` |
 | `scripts/lib/rootfs-customize.sh` | hook de instalação do rootfs (repo local, contas, identidade) |
@@ -545,7 +545,7 @@ Sem `/dev/kvm`, os E2E usam TCG.
 
 ---
 
-## 10. Empacotamento Debian (2A/2B/2C implementadas; 2D próxima)
+## 10. Empacotamento Debian (2A/2B/2C implementadas; 2D planejada)
 
 As seções 10.1 a 10.3 descrevem o que já é gerado por `make deb`,
 `make kernel-deb`, `make repo` e `make rootfs` e validado por
@@ -558,10 +558,12 @@ chave do repositório e o helper compartilhado do Koma:
 
 - `/etc/os-release` e `/etc/issue` com a versão humana `0.2-alpha` (derivada de
   `KOMA_VERSION` e `KOMA_STAGE`);
-- chave pública do repositório local em `/etc/apt/keyrings/koma.gpg`;
+- chave pública do repositório em `/etc/apt/keyrings/koma.gpg` (a mesma chave
+  dedicada usada pelo repositório local da 2C e, na 2D, pelo repositório
+  remoto);
 - fontes `apt` do repositório Debian (main e non-free-firmware) e do
-  repositório Koma (`file:///system/data/koma/repo`), com `Signed-By` e
-  habilitado desde a 2C;
+  repositório Koma (`file:///system/data/koma/repo` na 2C; HTTPS na imagem de
+  produção da 2D), com `Signed-By` e habilitado desde a 2C;
 - `dpkg-divert` idempotente em `preinst`/`postrm` para impedir que `base-files`
   sobrescreva `/etc/os-release` e `/etc/issue`; a restauração de `.distrib`
   ocorre apenas em `remove`/`purge`;
@@ -581,7 +583,9 @@ mensagens para humanos continuam usando `0.2-alpha`.
 As fontes APT usam o formato deb822 em `/etc/apt/sources.list.d/`:
 `debian.sources` para `DEBIAN_SUITE` e `koma.sources` para o repositório Koma
 local (`file:///system/data/koma/repo`). Na 2B, `koma.sources` era criado
-desabilitado; a 2C removeu `Enabled: no` e adicionou `Signed-By`.
+desabilitado; a 2C removeu `Enabled: no` e adicionou `Signed-By`. A 2D mantém o
+mesmo formato e troca apenas o `URIs` para HTTPS na imagem de produção;
+imagens de teste continuam usando o repositório local para funcionar offline.
 
 ### 10.2. Kernel versionado e metapacote (implementado)
 
@@ -613,7 +617,9 @@ empacotamento.
 
 O metapacote `koma-kernel` acompanha a política de atualização: instalar ou
 remover a dependência move o kernel padrão, enquanto builds antigas continuam
-selecionáveis no GRUB.
+selecionáveis no GRUB. A proteção explícita contra a remoção do kernel ativo e
+a política de `apt autoremove` para kernels antigos são critérios de aceite da
+2D, validados pelo E2E remoto.
 
 ### 10.3. `apt`/`dpkg` (implementado na 2C)
 
@@ -632,7 +638,7 @@ Regras implementadas:
   `issue`, `preferences.d`, `sources.list.d`, keyring, `koma/logs.toml` e
   `sudoers.d`); payload de kernel e helpers ficam sob `/linux`;
 - `koma-base` é instalado primeiro no rootfs; os demais pacotes Koma vêm do
-  repositório local;
+  repositório local na 2C (remoto na 2D);
 - o kernel ativo é instalado com `KOMA_SKIP_GRUB_UPDATE=1`; o menu é
   renderizado depois com o UUID real da raiz;
 - `komasys` não instala pacotes; ele apenas consulta estado e controla serviços
@@ -644,8 +650,9 @@ lista explícita de pacotes (`udev`, `kmod`, `dbus`, `iwd`, `network-manager`,
 `openssl` e firmware). `systemd-standalone-sysusers` satisfaz o `udev` sem
 instalar `systemd`. `KOMA_TEST_IMAGE=1` inclui `koma-tests`; a imagem de
 produção não inclui `koma-selftest`. O `test-qemu-apt` valida
-`apt update/install/remove/upgrade`, `dpkg --verify`, os symlinks e a ausência
-de `systemd`.
+`apt update/install/remove/upgrade` contra o repositório local, `dpkg --verify`,
+os symlinks e a ausência de `systemd`. A 2D acrescenta um E2E remoto com rede
+para validar o repositório HTTPS, a assinatura e a retenção do kernel ativo.
 
 ### 10.4. Ordem recomendada
 
@@ -654,7 +661,9 @@ de `systemd`.
 2. Empacotar `koma-base` e o kernel versionado (2B, concluída).
 3. Integrar `apt`/`dpkg` e validar instalação, remoção e upgrade (2C,
    concluída).
-4. Configurar o repositório remoto (2D).
+4. Configurar o repositório remoto (2D): repositório completo no GitHub
+   Pages, chave de assinatura em Secrets, fontes HTTPS na imagem de produção,
+   E2E remoto e retenção do kernel ativo.
 5. Externalizar as definições de serviço do `komad`.
 6. Refinar o `komasys` (`status/start/stop/restart/logs`).
 7. Construir ISO live, instalador e camadas superiores.
@@ -681,8 +690,10 @@ de `systemd`.
 
 - O initramfs ainda contém o userland completo; a separação em pacotes vale
   para o rootfs do disco, não para o stage 1.
-- O repositório APT é local (`file:///system/data/koma/repo`); download remoto
-  entra na Fase 2D.
+- O repositório APT da 2C é local (`file:///system/data/koma/repo`); a imagem
+  de produção da 2D usará o repositório HTTPS no GitHub Pages. Os limites do
+  Pages (100 MB por arquivo e 1 GB por site) exigem curadoria de pacotes e um
+  fallback documentado para repo *flat* em Release ou host estático/CDN.
 - As definições de serviço estão no Rust, não em arquivos.
 - O `komasys` é somente leitura (`status`, `builds`).
 - A conta `koma`/senha `koma` é provisória e criada na construção do rootfs.
@@ -690,7 +701,8 @@ de `systemd`.
   produção não inclui `koma-selftest`. O initramfs de stage 1 ainda carrega o
   binário para testes em memória.
 - A remoção explícita do kernel ativo pelo `apt` ainda não tem uma proteção
-  dedicada; o E2E cobre `apt upgrade` sem removê-lo.
+  dedicada; o E2E local atual cobre `apt upgrade` sem removê-lo, e a proteção
+  é critério de aceite da 2D.
 - Não há ISO, instalador ou ambiente gráfico.
 
 Esses limites são intencionais: a base atual é testável e evolui sem carregar o

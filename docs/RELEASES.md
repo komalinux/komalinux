@@ -44,7 +44,7 @@ Regras:
   * [x] Limpeza final de scripts experimentais legados.
   * [x] Suíte `koma-selftest` e E2E validando boot e supervisão básica no QEMU.
 
-### `0.2-alpha` — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (2A/2B/2C concluídas; 2D próxima)
+### `0.2-alpha` — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (2A/2B/2C concluídas; 2D planejada)
 * **Objetivo:** Colocar `apt`/`dpkg` no controle do userland, transformando
   identidade, kernel e políticas em pacotes, mantendo o Koma sem `systemd`.
   Dividido em quatro subfases.
@@ -53,8 +53,13 @@ Regras:
   * [x] **2B:** `koma-base` (os-release/issue, fontes deb822, pinos `-1`, helper `koma-grub-menu` e `dpkg-divert` idempotente sobre `base-files`) e `koma-kernel-6.18.64-koma.<N>` (payload em `/linux/boot/kernel/<build-id>/`, módulos em `/linux/resources/lib/modules/<build-id>/`, registro por symlinks em `/system/data/koma/builds/`) + metapacote `koma-kernel`, validados com `dpkg-deb -I`/`-e` por `make test-packages`.
   * [x] **2C:** repositório APT local assinado (`make repo`), rootfs Debian via `mmdebstrap`/`apt` (`make rootfs`) e imagem `koma-0.2-alpha-20261213.img` montada via `apt`/`dpkg`, com `KOMA_VERSION=0.2`.
   * [x] **2C:** `apt install`, `apt remove`, `apt upgrade` e `dpkg --verify` preservando os symlinks da raiz e sem puxar `systemd` (`test-qemu-apt.sh`).
-  * [ ] **2D:** chave GPG oficial, `.deb` no GitHub Releases, metadados no GitHub Pages e `apt update`/`apt upgrade` reais em QEMU com rede.
-  * [ ] Kernel ativo nunca removido por atualização; builds antigas seguem selecionáveis no GRUB.
+  * [ ] **2D:** repositório APT remoto assinado em HTTPS e `apt update`/`apt upgrade` reais em QEMU com rede.
+    * [ ] chave de assinatura dedicada, privada fora do Git (GitHub Secrets) e pública embarcada no `koma-base`;
+    * [ ] repositório completo (`dists/` + `pool/`) publicado no GitHub Pages; Releases reservados a imagens e artefatos;
+    * [ ] fontes local (`KOMA_TEST_IMAGE=1`) e remota (produção) separadas no build do rootfs;
+    * [ ] publicação curada (últimas revisões + kernels retidos) e fallback documentado para os limites do Pages;
+    * [ ] E2E remoto validando assinatura, instalação real e boot após o upgrade.
+  * [ ] Kernel ativo nunca removido por atualização; builds antigas seguem selecionáveis no GRUB (critério validado pelo E2E remoto do 2D).
   * [x] E2E verdes, sem reintroduzir `unlock`, `seed-on-missing` ou `System Space`.
 
 ### `0.3-alpha` — Serviços Declarativos e Controle do `komad`

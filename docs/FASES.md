@@ -26,7 +26,7 @@
 | Pacotes `.deb` dos binários Rust | Concluído (2A) | `scripts/build-debs.sh`, `make deb` |
 | Pacotes `koma-base` e `koma-kernel` | Concluído (2B) | `scripts/build-debs.sh`, `scripts/build-kernel-deb.sh`, `tests/packages/run.sh` |
 | Imagem montada via `apt`/`dpkg` | Concluída (2C) | `scripts/build-apt-repo.sh`, `scripts/build-rootfs.sh`, `tests/e2e/test-qemu-apt.sh` |
-| Repositório remoto GitHub Pages + Releases | Próxima (2D) | atualização pela internet |
+| Repositório remoto em GitHub Pages (Releases para imagens) | Próxima (2D) | atualização pela internet |
 | Definições de serviço externalizadas | Futura (Fase 3) | hoje no Rust do `komad` |
 | `komasys` com controle de serviços | Futura (Fase 3) | hoje `status`/`builds` |
 | Usuários, login textual e permissões | Futura (Fase 4) | contas locais e TTYs |
@@ -154,7 +154,7 @@ BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 
 ---
 
-## 3. Fase 2 (`0.2-alpha`) — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (2A/2B/2C concluídas; 2D próxima)
+## 3. Fase 2 (`0.2-alpha`) — Integração Debian (`apt`/`dpkg`), `koma-base` e Repositório de Pacotes (2A/2B/2C concluídas; 2D planejada)
 
 Colocar `apt`/`dpkg` no controle do userland e transformar identidade, kernel e
 políticas em pacotes. A fase é dividida em quatro subfases com critérios de
@@ -316,19 +316,50 @@ make disk BUILD_ID=<build-id>
 make test BUILD_ID=<build-id>
 ```
 
-### 3.4. Fase 2D — Repositório Remoto (GitHub Pages + GitHub Releases)
+### 3.4. Fase 2D — Repositório Remoto e Atualização pela Internet
 
-- Configurar chave GPG oficial do repositório (chave pública embarcada no
-  `koma-base` em `/etc/apt/keyrings/koma.gpg` e chave privada fora do Git / em
-  GitHub Secrets para assinar `Release`).
-- Configurar publicação dos arquivos `.deb` no **GitHub Releases**
-  (especialmente `koma-kernel-*.deb`) e dos metadados leves (`Release`,
-  `Release.gpg`, `Packages.gz`, chave pública) no **GitHub Pages**,
-  compatíveis com `koma.sources` (`deb822`).
+O APT trata o campo `Filename` do `Packages` como caminho relativo à raiz do
+repositório, não como URL absoluta. Por isso, o desenho de separar "metadados
+no GitHub Pages + `.deb` no GitHub Releases" não funciona sem um
+proxy/redirect. A 2D adota o caminho mais simples e verificável para
+`0.2-alpha`:
+
+- **repositório completo no GitHub Pages**: `dists/` e `pool/` publicados
+  juntos, preservando o layout atual gerado por `scripts/build-apt-repo.sh`;
+- **GitHub Releases** para imagens de disco, ISO e arquivamento de artefatos,
+  não como origem do `pool` do APT;
+- fallback documentado para repositório *flat* em um Release ou para um host
+  estático/CDN caso o Pages deixe de atender aos limites. Hoje o maior `.deb`
+  (kernel) tem ~79 MB; o Pages limita 100 MB por arquivo e 1 GB por site.
+
+Escopo:
+
+- chave de assinatura dedicada ao repositório: privada fora do Git (GitHub
+  Secrets) e pública embarcada no `koma-base` em `/etc/apt/keyrings/koma.gpg`;
+- publicação do repositório assinado em HTTPS, com `Packages.gz`,
+  `Release`/`InRelease`, `Signed-By` e `koma.sources` no formato deb822;
+- conjuntos curados de pacotes: última revisão de cada pacote Koma e kernels
+  que se deseja manter, sem publicar todo o histórico de `build/output/debs`;
+- separação entre imagem de teste e de produção: imagens `KOMA_TEST_IMAGE=1`
+  continuam usando `file:///system/data/koma/repo`; a imagem de produção passa
+  a apontar para o repositório HTTPS;
+- retenção do kernel: impedir a remoção do kernel ativo e evitar que
+  `apt autoremove` elimine kernels antigos; builds antigas continuam
+  selecionáveis no GRUB;
+- E2E remoto no QEMU com rede: `apt update`, `apt upgrade` e instalação real de
+  pacote baixado pela internet, validando assinatura, kernel ativo preservado e
+  boot após a atualização.
+
+Fora do escopo da 2D (fase posterior/beta/rc): canais múltiplos
+`stable`/`testing`, rotação automatizada de chaves, CDN/object storage e
+política formal de retenção/snapshot. Não é necessário criar uma "2E" para
+fechar `0.2-alpha`; a engenharia oficial de release pode amadurecer depois.
 
 **Critério de aceite 2D:** na VM QEMU com rede habilitada e `koma.sources`
-apontando para o GitHub Pages, executar `apt update` e `apt upgrade` baixando e
-instalando pacotes reais pela internet.
+apontando para o repositório HTTPS, executar `apt update` e `apt upgrade`
+baixando e instalando pacotes reais pela internet, com assinatura válida,
+kernel ativo preservado, builds antigas ainda presentes no GRUB e o sistema
+bootando normalmente após a atualização.
 
 ---
 
