@@ -4,38 +4,32 @@ set -Eeuo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../config/versions.env
 source "$ROOT/config/versions.env"
-CACHE_DIR="$ROOT/build/cache"
-OUTPUT_ROOT="$ROOT/build/output"
-SOURCE_PARENT="$ROOT/build/kernel-source"
+# shellcheck source=lib/kernel-build-counter.sh
+source "$ROOT/scripts/lib/kernel-build-counter.sh"
+CACHE_DIR="${KOMA_BUILD_CACHE_DIR:-$ROOT/build/cache}"
+OUTPUT_ROOT="${KOMA_BUILD_OUTPUT_DIR:-$ROOT/build/output}"
+SOURCE_PARENT="${KOMA_BUILD_SOURCE_DIR:-$ROOT/build/kernel-source}"
 CONFIG_FRAGMENT="$ROOT/src/kernel/base.config"
 
 RAW_TARGET="${1:-$KERNEL_VERSION}"
-BUILD_COUNTER="${2:-}"
+EXPLICIT_COUNTER="${2:-}"
 
 if [[ "$RAW_TARGET" == *"-koma."* ]]; then
     KERNEL_VERSION="${RAW_TARGET%%-koma.*}"
-    if [[ -z "$BUILD_COUNTER" ]]; then
-        BUILD_COUNTER="${RAW_TARGET##*-koma.}"
+    if [[ -z "$EXPLICIT_COUNTER" ]]; then
+        EXPLICIT_COUNTER="${RAW_TARGET##*-koma.}"
     fi
 else
     KERNEL_VERSION="$RAW_TARGET"
 fi
 
-mkdir -p "$CACHE_DIR" "$OUTPUT_ROOT" "$SOURCE_PARENT"
+koma_kernel_counter_validate_version "$KERNEL_VERSION" || exit 1
 
-for command in curl python3 make gcc openssl zstd cpio tar depmod; do
-    if ! command -v "$command" >/dev/null 2>&1; then
-        echo "[FAIL] required command is missing: $command"
-        exit 1
-    fi
-done
-
-if [[ -z "$BUILD_COUNTER" ]]; then
-    if [[ -s "$CACHE_DIR/build-counter" ]]; then
-        BUILD_COUNTER="$(cat "$CACHE_DIR/build-counter")"
-    else
-        BUILD_COUNTER=1
-    fi
+if [[ -n "$EXPLICIT_COUNTER" ]]; then
+    koma_kernel_counter_validate_counter "$EXPLICIT_COUNTER" || exit 1
+    BUILD_COUNTER="$EXPLICIT_COUNTER"
+else
+    BUILD_COUNTER="$(koma_kernel_counter_next "$CACHE_DIR" "$OUTPUT_ROOT" "$KERNEL_VERSION")" || exit 1
 fi
 
 BUILD_ID="${KERNEL_VERSION}-koma.${BUILD_COUNTER}"
@@ -46,6 +40,15 @@ if [[ -e "$OUTPUT_DIR" ]]; then
     echo "[FAIL] build output already exists: $OUTPUT_DIR"
     exit 1
 fi
+
+mkdir -p "$CACHE_DIR" "$OUTPUT_ROOT" "$SOURCE_PARENT"
+
+for command in curl python3 make gcc openssl zstd cpio tar depmod; do
+    if ! command -v "$command" >/dev/null 2>&1; then
+        echo "[FAIL] required command is missing: $command"
+        exit 1
+    fi
+done
 
 MAJOR_VERSION="${KERNEL_VERSION%%.*}"
 KERNEL_ARCHIVE="$CACHE_DIR/linux-$KERNEL_VERSION.tar.xz"
@@ -308,6 +311,6 @@ signature = private_key.sign(manifest_bytes)
 print(f"[PASS] kernel-builder {build_id}")
 PY
 
-printf '%s\n' "$((BUILD_COUNTER + 1))" > "$CACHE_DIR/build-counter"
+koma_kernel_counter_commit "$CACHE_DIR" "$KERNEL_VERSION" "$BUILD_COUNTER"
 
 echo "[PASS] kernel-builder $BUILD_ID"

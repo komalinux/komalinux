@@ -295,6 +295,43 @@ reaproveita o kernel atual, recompila os crates e regenera pacotes, repositório
 rootfs e imagem com a data do dia (`koma-0.2-alpha-YYYYMMDD.img`, com sufixo
 `-vN` em caso de colisão). Para um novo Build ID de kernel, use `make build`.
 
+### Build ID e contador do kernel
+
+`config/versions.env` continua sendo a fonte única de `KERNEL_VERSION`, editada
+manualmente. O contador de Build ID é **por versão de kernel**, armazenado em
+`build/cache/build-counters/<KERNEL_VERSION>` (fora do Git) e guardando o
+próximo número a usar:
+
+- uma versão nova começa em `koma.1` (por exemplo `6.18.69-koma.1`);
+- uma versão já existente continua a própria sequência, considerando também o
+  maior `build/output/<versão>-koma.<N>` existente como piso;
+- o antigo contador global `build/cache/build-counter` não é mais lido nem
+  escrito e pode ser removido com segurança após os builds atuais já terem seus
+  outputs em `build/output` (ou um estado próprio em `build-counters/`);
+- após um build bem-sucedido, o próximo contador da versão é gravado como
+  `max(estado_anterior, contador_usado + 1)`; build com falha ou diretório de
+  saída já existente não avança o contador;
+- builds explícitas continuam aceitas, por exemplo
+  `./scripts/build-kernel.sh 6.18.69-koma.5` ou
+  `./scripts/build-kernel.sh 6.18.69 5`, sempre com contador inteiro positivo e
+  sem permitir regressão do estado da versão.
+
+Fluxo manual para trocar de kernel:
+
+```bash
+# Edite config/versions.env e altere KERNEL_VERSION, por exemplo:
+# KERNEL_VERSION=6.18.69
+make build   # ou ./scripts/build-kernel.sh
+# imprime [PASS] kernel-builder 6.18.69-koma.1
+```
+
+No estado atual (`6.18.64` com builds `.1`/`.2` em `build/output`), a próxima
+build de `6.18.64` é `6.18.64-koma.3`; depois da primeira build de `6.18.69`,
+voltar para `6.18.64` continua em `.4`, sem misturar as sequências. Para testes
+isolados, `scripts/build-kernel.sh` aceita `KOMA_BUILD_CACHE_DIR`,
+`KOMA_BUILD_OUTPUT_DIR` e `KOMA_BUILD_SOURCE_DIR` no lugar de `build/cache`,
+`build/output` e `build/kernel-source`.
+
 ### Publicação e releases (Fase 2D)
 
 O repositório APT publicado fica em GitHub Pages, servido a partir de

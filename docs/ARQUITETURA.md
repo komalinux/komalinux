@@ -142,9 +142,13 @@ O `komad` cria apenas o que é estritamente de runtime em `/system/config`
 ### 3.1. Kernel
 
 O kernel padrão é `6.18.64` com `LOCALVERSION=-koma.<N>`, resultando no Build ID
-`6.18.64-koma.<N>`. O fragmento de configuração vive em
-`src/kernel/base.config` e o script `scripts/build-kernel.sh` garante, entre
-outros:
+`6.18.64-koma.<N>`. O contador `<N>` é por versão de kernel, guardado em
+`build/cache/build-counters/<KERNEL_VERSION>`: uma versão nova começa em
+`koma.1` e uma versão existente continua a própria sequência (com o maior build
+já presente em `build/output/<versão>-koma.<N>` como piso). O antigo arquivo
+global `build/cache/build-counter` não é mais lido nem escrito. O fragmento de
+configuração vive em `src/kernel/base.config` e o script
+`scripts/build-kernel.sh` garante, entre outros:
 
 - `CONFIG_MODULES=y`, `CONFIG_MODULE_UNLOAD=y`;
 - `CONFIG_MODULE_SIG=y`, `CONFIG_MODULE_SIG_FORCE=y`,
@@ -491,6 +495,7 @@ para esse arquivo.
 | Script | Função |
 | --- | --- |
 | `scripts/build-kernel.sh` | baixa/compila o kernel, assina módulos, gera manifesto e catálogo |
+| `scripts/lib/kernel-build-counter.sh` | resolve e grava o contador de Build ID por versão de kernel |
 | `scripts/build-udev-kmod.sh` | empacota `kmod` e o subconjunto udev do systemd |
 | `scripts/build-userland-base.sh` | empacota uutils, sudo-rs, PAM/shadow, util-linux, e2fsprogs, dbus, iwd, NetworkManager, CA e firmware |
 | `scripts/build-initramfs.sh` | monta a árvore de userland, `/etc`, os binários Rust e o initramfs |
@@ -519,6 +524,7 @@ para esse arquivo.
 | --- | --- |
 | `cargo test --workspace` | unidade de `komad`, `komasys`, `koma`, `koma-selftest` e `koma-common` |
 | `tests/artifacts/run.sh <build-dir>` | manifesto, assinaturas, módulos e config efetiva |
+| `tests/build-counter/run.sh` | contador de Build ID por versão (migração, sequência, falha, output existente e contador explícito) |
 | `tests/packages/run.sh` | metadados, conteúdo, maintainer scripts, perfis local/release com fixture, contrato do `koma-base` e retenção de kernel (2A/2B/2C/2D) |
 | `tests/e2e/test-qemu-space.sh` | OverlayFS, namespaces, isolamento do host e bloqueio de space aninhado |
 | `tests/e2e/test-qemu-disk-boot.sh` | GPT, OVMF, GRUB, switch_root, montagens, persistência |

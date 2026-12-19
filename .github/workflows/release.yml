@@ -1,25 +1,15 @@
 name: Publish APT repository
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [release/apt]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Release tag (v0.2-alpha-YYYYMMDD[-vN]); checkout is refs/tags/<tag>"
-        required: true
-        type: string
-      build_id:
-        description: "Optional kernel build ID to validate against the release assets"
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: publish-apt-${{ inputs.tag || github.event.release.tag_name || github.ref_name }}
+  group: publish-apt
   cancel-in-progress: false
 
 jobs:
@@ -29,27 +19,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Resolve release tag
-        id: release
-        env:
-          INPUT_TAG: ${{ inputs.tag || '' }}
-          EVENT_TAG: ${{ github.event.release.tag_name || '' }}
-          REF_NAME: ${{ github.ref_name }}
-        run: |
-          set -Eeuo pipefail
-          tag="${INPUT_TAG:-${EVENT_TAG:-$REF_NAME}}"
-          tag="${tag#refs/tags/}"
-          [[ -n "$tag" ]] || {
-            echo "[FAIL] release tag is empty" >&2
-            exit 1
-          }
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "[INFO] release tag: $tag"
-
-      - name: Checkout release tag
+      - name: Checkout release/apt
         uses: actions/checkout@v4
         with:
-          ref: refs/tags/${{ steps.release.outputs.tag }}
+          ref: release/apt
 
       - name: Install Rust musl target
         uses: dtolnay/rust-toolchain@stable
@@ -62,76 +35,69 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             apt-utils binutils dpkg-dev gnupg gpgv
 
-      - name: Validate release tag and assets
+      - name: Select latest release with kernel packages
         id: meta
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ steps.release.outputs.tag }}
-          INPUT_BUILD_ID: ${{ inputs.build_id || '' }}
         run: |
           set -Eeuo pipefail
           fail() {
             echo "[FAIL] $*" >&2
             exit 1
           }
-          # shellcheck source=config/release.env
-          source config/release.env
-          # shellcheck source=scripts/lib/release-tag.sh
-          source scripts/lib/release-tag.sh
-          koma_release_tag_validate "$TAG" || fail \
-            "tag '$TAG' does not follow the Koma release convention (expected v${KOMA_VERSION}-${KOMA_STAGE}-YYYYMMDD[-vN], or v${KOMA_VERSION} for release stage)"
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
-          gh release view "$TAG" --json assets --jq '.assets[].name' \
-            > "$RUNNER_TEMP/assets.txt"
-          cat "$RUNNER_TEMP/assets.txt"
+          selected_tag=""
+          kernel_asset=""
+          meta_asset=""
+          build_id=""
 
-          versioned=()
-          metas=()
-          images=()
-          while IFS= read -r asset; do
-            [[ -n "$asset" ]] || continue
-            if [[ "$asset" =~ ^koma-kernel-([0-9]+\.[0-9]+\.[0-9]+-koma\.[0-9]+)_[^_]+_[^_]+\.deb$ ]]; then
-              versioned+=("$asset")
-            elif [[ "$asset" =~ ^koma-kernel_[^/]+_all\.deb$ ]]; then
-              metas+=("$asset")
-            elif [[ "$asset" == *.img ]]; then
-              images+=("$asset")
-            fi
-          done < "$RUNNER_TEMP/assets.txt"
+          while IFS= read -r tag; do
+            [[ -n "$tag" ]] || continue
+            gh release view "$tag" --json assets --jq '.assets[].name' \
+              > "$RUNNER_TEMP/assets.txt"
 
-          ((${#versioned[@]} == 1)) || fail \
-            "release $TAG must contain exactly one versioned koma-kernel-<build-id> .deb (found ${#versioned[@]})"
-          kernel_asset="${versioned[0]}"
-          [[ "$kernel_asset" =~ ^koma-kernel-([0-9]+\.[0-9]+\.[0-9]+-koma\.[0-9]+)_ ]] || fail \
-            "cannot extract the kernel build ID from $kernel_asset"
-          build_id="${BASH_REMATCH[1]}"
-          if [[ -n "$INPUT_BUILD_ID" && "$INPUT_BUILD_ID" != "$build_id" ]]; then
-            fail "dispatch build_id '$INPUT_BUILD_ID' does not match release asset build ID '$build_id'"
-          fi
+            versioned=()
+            metas=()
+            while IFS= read -r asset; do
+              [[ -n "$asset" ]] || continue
+              if [[ "$asset" =~ ^koma-kernel-([0-9]+\.[0-9]+\.[0-9]+-koma\.[0-9]+)_[^_]+_[^_]+\.deb$ ]]; then
+                versioned+=("$asset")
+              elif [[ "$asset" =~ ^koma-kernel_[^/]+_all\.deb$ ]]; then
+                metas+=("$asset")
+              fi
+            done < "$RUNNER_TEMP/assets.txt"
 
-          ((${#metas[@]} == 1)) || fail \
-            "release $TAG must contain exactly one koma-kernel metapackage .deb (found ${#metas[@]})"
-          meta_asset="${metas[0]}"
+            ((${#versioned[@]} == 1)) || continue
+            ((${#metas[@]} == 1)) || continue
 
-          if ((${#images[@]} > 0)); then
-            ((${#images[@]} == 1)) || fail \
-              "release $TAG must contain at most one disk image asset (found ${#images[@]})"
-            expected_image="$(koma_release_name_from_tag "$TAG").img"
-            [[ "${images[0]}" == "$expected_image" ]] || fail \
-              "image asset '${images[0]}' does not belong to release $TAG (expected '$expected_image')"
-            echo "[INFO] validated release image asset: ${images[0]}"
-          fi
+            candidate_asset="${versioned[0]}"
+            [[ "$candidate_asset" =~ ^koma-kernel-([0-9]+\.[0-9]+\.[0-9]+-koma\.[0-9]+)_ ]] || continue
+            candidate_build_id="${BASH_REMATCH[1]}"
+            expected_meta="koma-kernel_${candidate_build_id}-1_all.deb"
+            [[ "${metas[0]}" == "$expected_meta" ]] || continue
 
+            selected_tag="$tag"
+            kernel_asset="$candidate_asset"
+            meta_asset="${metas[0]}"
+            build_id="$candidate_build_id"
+            break
+          done < <(gh release list --exclude-drafts --limit 100 \
+            --json tagName,publishedAt \
+            --jq 'sort_by(.publishedAt) | reverse | .[].tagName')
+
+          [[ -n "$selected_tag" ]] || fail \
+            "no published release contains a koma-kernel .deb and matching koma-kernel metapackage"
+          echo "[INFO] selected release: $selected_tag (kernel build $build_id)"
+          echo "release_tag=$selected_tag" >> "$GITHUB_OUTPUT"
           echo "build_id=$build_id" >> "$GITHUB_OUTPUT"
           echo "kernel_asset=$kernel_asset" >> "$GITHUB_OUTPUT"
           echo "meta_asset=$meta_asset" >> "$GITHUB_OUTPUT"
 
           mkdir -p build/output/debs
-          gh release download "$TAG" --dir build/output/debs \
+          gh release download "$selected_tag" --dir build/output/debs \
             --pattern "$kernel_asset" --clobber
-          gh release download "$TAG" --dir build/output/debs \
+          gh release download "$selected_tag" --dir build/output/debs \
             --pattern "$meta_asset" --clobber
           ls -l build/output/debs
 
@@ -203,36 +169,6 @@ jobs:
           set -Eeuo pipefail
           scripts/build-debs.sh
 
-      - name: Fetch previous pool files for the Pages/CDN grace period
-        env:
-          KOMA_REPO_URL: https://komalinux.github.io/komalinux/
-        run: |
-          set -Eeuo pipefail
-          previous="$RUNNER_TEMP/previous-repo"
-          mkdir -p "$previous/pool/main"
-          if curl -fsSL --max-time 30 \
-            "${KOMA_REPO_URL}dists/koma/main/binary-amd64/Packages.gz" \
-            -o "$RUNNER_TEMP/previous-Packages.gz"; then
-            gzip -dc "$RUNNER_TEMP/previous-Packages.gz" |
-              awk '$1 == "Filename:" { print $2 }' |
-              while IFS= read -r path; do
-                case "$path" in
-                  pool/main/*.deb) ;;
-                  *) continue ;;
-                esac
-                [[ "$path" != *".."* ]] || continue
-                destination="$previous/$path"
-                mkdir -p "$(dirname "$destination")"
-                if ! curl -fsSL --max-time 120 "${KOMA_REPO_URL}${path}" \
-                  -o "$destination"; then
-                  echo "[WARN] could not fetch previous pool file $path" >&2
-                  rm -f "$destination"
-                fi
-              done
-          else
-            echo "[INFO] previous Pages repository not available; skipping grace files"
-          fi
-
       - name: Build curated and signed APT repository
         env:
           KOMA_REPO_PROFILE: release
@@ -242,15 +178,10 @@ jobs:
           KOMA_GPG_PASSPHRASE: ${{ secrets.KOMA_GPG_PASSPHRASE }}
         run: |
           set -Eeuo pipefail
-          args=(
-            --deb-dir build/output/debs
-            --out build/output/publish-repo
+          scripts/build-publish-repo.sh \
+            --deb-dir build/output/debs \
+            --out build/output/publish-repo \
             --build-id "${{ steps.meta.outputs.build_id }}"
-          )
-          if [[ -d "$RUNNER_TEMP/previous-repo/pool/main" ]]; then
-            args+=(--previous-repo "$RUNNER_TEMP/previous-repo")
-          fi
-          scripts/build-publish-repo.sh "${args[@]}"
           test -f build/output/publish-repo/.nojekyll
           test -f build/output/publish-repo/dists/koma/InRelease
           test -f build/output/publish-repo/dists/koma/Release.gpg

@@ -130,7 +130,7 @@ Os itens de build/QEMU dependem do host ter kernel sources, QEMU, OVMF, GRUB,
 # 1. estático
 ./tests/run.sh static
 
-# 2. kernel (gera o Build ID e incrementa build/cache/build-counter)
+# 2. kernel (gera o Build ID; contador por versão em build/cache/build-counters/<KERNEL_VERSION>)
 ./scripts/build-kernel.sh
 BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 
@@ -151,6 +151,18 @@ BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 > O `BUILD_ID` acima é ilustrativo. Use exatamente o ID impresso por
 > `build-kernel.sh` (`[PASS] kernel-builder <build-id>`) ou o diretório criado
 > em `build/output/`.
+
+O contador de Build ID é por versão de kernel
+(`build/cache/build-counters/<KERNEL_VERSION>`): uma versão nova começa em
+`koma.1` e uma versão existente continua sua própria sequência. O antigo
+arquivo global `build/cache/build-counter` não é mais lido nem escrito; builds
+já existentes em `build/output` continuam servindo de piso para evitar
+colisões. Para
+trocar de kernel, edite `KERNEL_VERSION` em `config/versions.env` e rode
+`make build` (ou `scripts/build-kernel.sh`); a versão nova gera `koma.1`,
+enquanto builds antigas preservam a numeração. O contador só avança depois de
+um build bem-sucedido e builds explícitas (`<versão>-koma.<N>` ou segundo
+argumento) não podem regredir o estado da versão.
 
 ---
 
