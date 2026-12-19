@@ -5,14 +5,18 @@ set -Eeuo pipefail
 #
 # The resulting tree under build/output/<build-id>/mvp-initramfs/ is the single
 # source of the system userland: build-disk-image.sh copies it into the ext4
-# root and adds the firmware stash, while a direct -kernel boot can use the
-# compressed cpio as-is.
+# root and adds the firmware stash, while a direct -kernel boot uses the
+# zstd-compressed cpio (CONFIG_RD_ZSTD=y). Only the compressed initramfs is kept
+# as a build artifact; it is what the kernel package ships.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_ID="${1:-}"
 OUTPUT_DIR="$ROOT/build/output/$BUILD_ID"
 INITRAMFS_DIR="$OUTPUT_DIR/mvp-initramfs"
-INITRAMFS="$OUTPUT_DIR/mvp-initramfs.cpio"
+INITRAMFS_CPIO="$OUTPUT_DIR/initramfs.cpio.tmp"
+INITRAMFS="$OUTPUT_DIR/initramfs.cpio.zst"
+ZSTD_LEVEL="${KOMA_INITRAMFS_ZSTD_LEVEL:-19}"
+ZSTD_THREADS="${KOMA_INITRAMFS_ZSTD_THREADS:-0}"
 
 usage() {
     echo "usage: $0 <build-id>"
@@ -332,16 +336,19 @@ done
 compgen -G "$INITRAMFS_DIR/linux/config/udev/rules.d/*.rules" >/dev/null \
     || { echo "[FAIL] upstream udev rules are missing"; exit 1; }
 
+rm -f "$INITRAMFS_CPIO" "$OUTPUT_DIR/mvp-initramfs.cpio"
 (
     cd "$INITRAMFS_DIR"
-    find . -print0 | sort -z | cpio --null -o --format=newc > "$INITRAMFS"
+    find . -print0 | sort -z | cpio --null -o --format=newc > "$INITRAMFS_CPIO"
 )
-zstd -q -f "$INITRAMFS" -o "$OUTPUT_DIR/initramfs.cpio.zst"
+zstd -q -f "-${ZSTD_LEVEL}" "-T${ZSTD_THREADS}" "$INITRAMFS_CPIO" -o "$INITRAMFS"
+rm -f "$INITRAMFS_CPIO"
+echo "[INFO] compressed initramfs: $INITRAMFS (zstd level ${ZSTD_LEVEL})"
 
 # Re-sign the manifest with the real initramfs hash. The kernel build signs a
 # placeholder initramfs; the final artifact must match the manifest again.
 if [[ -f "$OUTPUT_DIR/manifest.json" && -f "$OUTPUT_DIR/manifest.json.sig" ]]; then
-    python3 - "$OUTPUT_DIR" "$OUTPUT_DIR/initramfs.cpio.zst" "$ROOT/build/cache/keys/ed25519-private.pem" <<'PY'
+    python3 - "$OUTPUT_DIR" "$INITRAMFS" "$ROOT/build/cache/keys/ed25519-private.pem" <<'PY'
 import hashlib
 import json
 import sys

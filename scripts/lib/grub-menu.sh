@@ -51,7 +51,7 @@ ${_koma_others}"
         printf '  search --no-floppy --fs-uuid --set=root %s\n' "$_koma_root_uuid"
         printf '  linux /system/data/koma/builds/%s/vmlinuz console=ttyS0 root=UUID=%s rootfstype=ext4 rdinit=/init panic=-1%s\n' \
             "$_koma_build" "$_koma_root_uuid" "$_koma_extra_suffix"
-        printf '  initrd /system/data/koma/builds/%s/initramfs.cpio\n' "$_koma_build"
+        printf '  initrd /system/data/koma/builds/%s/initramfs.cpio.zst\n' "$_koma_build"
         printf '}\n'
     done
 }

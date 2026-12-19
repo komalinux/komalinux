@@ -86,9 +86,9 @@ if [[ "$PREBUILT" == "1" ]]; then
             || { echo "[FAIL] prebuilt disk image is missing: $DISK_IMAGE"; exit 1; }
         echo "[INFO] reusing prebuilt disk image: $DISK_IMAGE"
     else
-        [[ -s "$BUILD_DIR/mvp-initramfs.cpio" ]] \
-            || { echo "[FAIL] prebuilt initramfs is missing: $BUILD_DIR/mvp-initramfs.cpio"; exit 1; }
-        echo "[INFO] reusing prebuilt initramfs: $BUILD_DIR/mvp-initramfs.cpio"
+        [[ -s "$BUILD_DIR/initramfs.cpio.zst" ]] \
+            || { echo "[FAIL] prebuilt initramfs is missing: $BUILD_DIR/initramfs.cpio.zst"; exit 1; }
+        echo "[INFO] reusing prebuilt initramfs: $BUILD_DIR/initramfs.cpio.zst"
     fi
 else
     "$ROOT/scripts/build-initramfs.sh" "$BUILD_ID"
@@ -122,7 +122,7 @@ else
     SERIAL_LOG="$BUILD_DIR/manual-qemu-initramfs-serial.log"
     QEMU_BOOT_ARGS=(
         -kernel "$BUILD_DIR/vmlinuz"
-        -initrd "$BUILD_DIR/mvp-initramfs.cpio"
+        -initrd "$BUILD_DIR/initramfs.cpio.zst"
         -append "console=ttyS0 rdinit=/init panic=-1"
     )
 fi

@@ -64,7 +64,7 @@ koma_prepare_initramfs() {
     local build_id
     for build_id in "$@"; do
         [[ -n "$build_id" ]] || continue
-        if [[ "${KOMA_INITRAMFS_READY:-0}" == "1" && -s "$KOMA_TEST_ROOT/build/output/$build_id/mvp-initramfs.cpio" ]]; then
+        if [[ "${KOMA_INITRAMFS_READY:-0}" == "1" && -s "$KOMA_TEST_ROOT/build/output/$build_id/initramfs.cpio.zst" ]]; then
             koma_test_info "reusing prepared initramfs for $build_id"
             continue
         fi

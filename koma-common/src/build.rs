@@ -97,7 +97,7 @@ pub fn is_installed_build_dir(path: &Path) -> bool {
     };
     if [
         "vmlinuz",
-        "initramfs.cpio",
+        "initramfs.cpio.zst",
         "manifest.json",
         "manifest.sig",
         "signing_key.x509",

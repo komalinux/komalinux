@@ -169,10 +169,13 @@ ls -la /system/data/koma/builds
 ls -la "/system/data/koma/builds/$BUILD_ID"
 cat /system/data/koma/boot/grub.cfg
 readlink "/system/data/koma/builds/$BUILD_ID/vmlinuz"
+readlink "/system/data/koma/builds/$BUILD_ID/initramfs.cpio.zst"
 ```
 
 O `vmlinuz` do registro deve apontar para
-`/linux/boot/kernel/<build-id>/vmlinuz`.
+`/linux/boot/kernel/<build-id>/vmlinuz` e o `initramfs.cpio.zst` para
+`/linux/boot/kernel/<build-id>/initramfs.cpio.zst`; o menu GRUB deve carregar
+`initrd /system/data/koma/builds/<build-id>/initramfs.cpio.zst`.
 
 ## 5. Pacotes, dpkg e APT
 
@@ -520,6 +523,9 @@ Além do disco, é possível iniciar apenas kernel + initramfs:
 ```bash
 KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --initramfs "$BUILD_ID"
 ```
+
+O modo direto usa `build/output/$BUILD_ID/initramfs.cpio.zst` (zstd), que o
+kernel descompacta com `CONFIG_RD_ZSTD=y`.
 
 Esse modo não usa o rootfs ext4; serve para inspecionar o stage 1 e o shell do
 `komad` no initramfs. APT, persistência, `koma space` e os serviços do sistema

@@ -86,11 +86,15 @@ grep -q "# Default build: $BUILD_ID" "$MENU_ARTIFACT" \
     || koma_test_fail "GRUB menu does not mark $BUILD_ID as default"
 grep -q "menuentry \"Koma OS $BUILD_ID\"" "$MENU_ARTIFACT" \
     || koma_test_fail "GRUB menu has no entry for $BUILD_ID"
+grep -q "initrd /system/data/koma/builds/$BUILD_ID/initramfs.cpio.zst$" "$MENU_ARTIFACT" \
+    || koma_test_fail "GRUB menu does not load initramfs.cpio.zst for $BUILD_ID"
 grep -q "koma.selftest=$SELFTEST" "$MENU_ARTIFACT" \
     || koma_test_fail "GRUB entries have no automated selftest argument"
 if [[ -n "$SECONDARY_BUILD_ID" ]]; then
     grep -q "menuentry \"Koma OS $SECONDARY_BUILD_ID\"" "$MENU_ARTIFACT" \
         || koma_test_fail "GRUB menu has no entry for $SECONDARY_BUILD_ID"
+    grep -q "initrd /system/data/koma/builds/$SECONDARY_BUILD_ID/initramfs.cpio.zst$" "$MENU_ARTIFACT" \
+        || koma_test_fail "GRUB menu does not load initramfs.cpio.zst for $SECONDARY_BUILD_ID"
 fi
 
 check_boot_log() {

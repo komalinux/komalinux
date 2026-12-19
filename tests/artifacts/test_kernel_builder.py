@@ -87,6 +87,7 @@ def main() -> int:
     for required_option in (
         "CONFIG_KEXEC=y",
         "CONFIG_KEXEC_FILE=y",
+        "CONFIG_RD_ZSTD=y",
     ):
         if required_option not in config_text.splitlines():
             return fail(f"missing effective kernel option: {required_option}")

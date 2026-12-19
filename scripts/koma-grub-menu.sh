@@ -118,7 +118,7 @@ for _koma_dir in "$BUILDS_ROOT"/*; do
     printf '%s\n' "$_koma_build" |
         grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+-koma\.[0-9]+$' || continue
     [ -e "$_koma_dir/vmlinuz" ] || continue
-    [ -e "$_koma_dir/initramfs.cpio" ] || continue
+    [ -e "$_koma_dir/initramfs.cpio.zst" ] || continue
     set -- "$@" "$_koma_build"
 done
 
