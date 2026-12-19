@@ -1,8 +1,8 @@
 name: Publish APT repository
 
 on:
-  release:
-    types: [published]
+  push:
+    branches: [release/apt]
   workflow_dispatch:
 
 permissions:
@@ -19,10 +19,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Checkout main
+      - name: Checkout release/apt
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: release/apt
 
       - name: Install Rust musl target
         uses: dtolnay/rust-toolchain@stable
