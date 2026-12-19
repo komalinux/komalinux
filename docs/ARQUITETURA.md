@@ -508,7 +508,7 @@ para esse arquivo.
 | `scripts/lib/apt-key.sh` | chave GPG de teste local e chave oficial release (pública versionada/exportada, privada via `KOMA_GPG_PRIVATE_KEY`) |
 | `scripts/build-rootfs.sh` | monta o rootfs Debian via `mmdebstrap` e instala os pacotes Koma com `apt`/`dpkg` (bootstrap local/release) |
 | `scripts/lib/rootfs-customize.sh` | hook de instalação do rootfs (bootstrap local temporário, contas, identidade, estado determinístico) |
-| `.github/workflows/release.yml` | workflow de publicação do repo curado no Pages (`release`/`workflow_dispatch`) |
+| `.github/workflows/release.yml` | workflow de publicação do repo curado no Pages (`push` em `release/apt`/`workflow_dispatch`) |
 | `scripts/lib/rootfs-canonicalize.sh` | converte o rootfs Debian para `/linux`, `/system` e `/home` |
 | `config/versions.env` | fonte única das versões fixadas de kernel, userland e rede |
 | `scripts/build-disk-image.sh` | monta a imagem GPT, ESP, raiz ext4 e menu GRUB (rootfs APT por padrão) |
@@ -716,14 +716,16 @@ Componentes implementados:
   tag/Release já estiver publicada) e anexa o pacote versionado, o metapacote
   `koma-kernel` e, opcionalmente, a imagem `.img` da mesma release.
   `make publish-repo` gera localmente o repo curado/assinado;
-- **workflow `.github/workflows/release.yml`:** dispara em
-  `release: [published]` e `workflow_dispatch` (inputs `tag` e `build_id`),
-  faz checkout explícito de `refs/tags/<tag>` (não da branch principal), valida
-  que há exatamente um pacote versionado + metapacote correspondente e que a
-  imagem, se presente, é da mesma release, baixa os `.deb` do kernel, compila
-  Rust + `koma-base` release, monta e assina o repo curado e publica no Pages
-  via Actions artifact. `contents: read` no job de build; `pages: write` +
-  `id-token: write` no job de deploy; environment `production` para os secrets;
+- **workflow `.github/workflows/release.yml`:** dispara em `push` na branch
+  `release/apt` (merge do PR vindo da `main`) e em `workflow_dispatch` manual,
+  faz checkout da `release/apt`, procura a Release publicada mais recente
+  (ordenada por data) com exatamente um pacote versionado
+  `koma-kernel-<build-id>` e o metapacote
+  `koma-kernel_<build-id>-1_all.deb` correspondente, baixa esses dois `.deb`,
+  recompila Rust + `koma-base` release a partir da branch, monta e assina o
+  repo curado do zero e publica no Pages via Actions artifact. `contents: read`
+  no job de build; `pages: write` + `id-token: write` no job de deploy;
+  environment `production` para os secrets;
 - **curadoria (`scripts/build-publish-repo.sh`):** última versão/revisão de
   `koma-base`, `koma`, `komad`, `komasys` e `koma-tests`, mais um único kernel
   (o selecionado/mais recente) e o metapacote `koma-kernel`; falha se o
@@ -744,10 +746,10 @@ Componentes implementados:
 - **retenção local do kernel:** `scripts/koma-kernel-retention.sh` instalado
   pelo `koma-base`; `postinst`/`postrm` do kernel descritos em §10.2; sem
   bloqueio `prerm`;
-- **Pages/CDN:** `InRelease` e `Release.gpg` são assinados; o workflow baixa os
-  arquivos antigos do `pool/` da publicação anterior e o
-  `build-publish-repo.sh --previous-repo` os mantém no novo artefato sem
-  indexá-los, cobrindo o período de graça (~10 min de cache do Pages/CDN);
+- **Pages/CDN:** `InRelease` e `Release.gpg` são assinados; o workflow gera o
+  repositório do zero a cada publicação e não reaproveita o `pool/` antigo. A
+  opção `build-publish-repo.sh --previous-repo` continua disponível para
+  publicações locais/manuais, mas não é usada pelo CI;
 - **E2E remoto:** `tests/e2e/test-qemu-apt-remote.sh` (opt-in
   `KOMA_E2E_REMOTE=1`, também via `make test-remote`) faz polling/retry até
   `InRelease`/`Release.gpg`/`Packages` assinados ficarem visíveis, sobe uma
@@ -756,11 +758,12 @@ Componentes implementados:
   upgrade.
 
 Configuração inicial no GitHub (detalhada no [README](../README.md)): Pages
-com Source=GitHub Actions; environment `production` protegido com segredo
-`KOMA_GPG_PRIVATE_KEY` (e `KOMA_GPG_PASSPHRASE` opcional); chave pública em
-`config/koma-archive-keyring.gpg` e workflow na branch padrão. A primeira
-publicação e a execução do E2E remoto contra o Pages real dependem dessa
-configuração.
+com Source=GitHub Actions; branch `release/apt` protegida com PR vindo da
+`main` e sem push direto; environment `production` protegido com segredo
+`KOMA_GPG_PRIVATE_KEY` (e `KOMA_GPG_PASSPHRASE` opcional); branch
+`release/apt` permitida no environment `github-pages`; chave pública em
+`config/koma-archive-keyring.gpg`; workflow presente na branch padrão e na
+`release/apt`.
 
 ### 10.5. Ordem recomendada
 

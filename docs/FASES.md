@@ -377,15 +377,19 @@ Escopo:
   `make kernel-deb` empacota o kernel em `koma-kernel-<build-id>` e no
   metapacote `koma-kernel`. Na 2D o CI não compila kernel;
 - **fluxo de release**: o kernel `.deb` (pacote versionado + metapacote) é
-  anexado como asset de um GitHub Release em rascunho. Ao publicar o Release
-  (`release: [published]`) — ou via `workflow_dispatch` idempotente — o
-  workflow baixa esses assets, compila os crates Rust e o `koma-base` no perfil
-  `release`, monta o repositório curado, assina com a chave oficial e publica
-  no Pages. A imagem de disco é gerada localmente e anexada ao mesmo Release
-  pelo helper `gh` (o CI não recompila kernel nem monta a imagem);
+  anexado como asset de um GitHub Release em rascunho. A publicação no Pages
+  ocorre por `push` na branch `release/apt` (merge do PR vindo da `main`) ou
+  por `workflow_dispatch` manual: o workflow procura a Release publicada mais
+  recente com os dois assets do kernel, baixa esses `.deb`, compila os cinco
+  pacotes Koma a partir da branch no perfil `release`, monta o repositório
+  curado do zero, assina com a chave oficial e publica no Pages. A imagem de
+  disco é gerada localmente e anexada ao mesmo Release pelo helper `gh` (o CI
+  não recompila kernel nem monta a imagem). Publicar uma Release não dispara o
+  workflow;
 - **permissões do workflow**: `contents: read` para baixar os assets do
   Release; `pages: write` + `id-token: write` no job do Pages; o workflow
-  precisa estar na branch padrão;
+  precisa estar na branch padrão (para `workflow_dispatch`) e na `release/apt`
+  (para o gatilho de `push`);
 - **curadoria do repositório publicado**: publicar apenas a última revisão de
   cada pacote Koma e **um único kernel** (o da release atual). O sistema já
   instalado mantém o kernel anterior localmente para fallback; kernels antigos
@@ -412,9 +416,10 @@ Escopo:
   administrador continua possível. O `rootfs-customize.sh` deve definir
   `active-build` deterministicamente para o build primário no chroot;
 - **Pages/CDN e assinatura**: gerar `InRelease` e `Release.gpg`, incluir
-  `.nojekyll`, e considerar um período de graça para arquivos da versão
-  anterior no `pool/` por causa do cache do Pages/CDN (`max-age` de ~10 min).
-  O E2E remoto deve fazer polling/retry até o novo `InRelease` ficar visível;
+  `.nojekyll`; o workflow atual gera o repositório do zero e não reaproveita o
+  `pool/` antigo (`--previous-repo` permanece disponível apenas para
+  publicações locais/manuais). O E2E remoto deve fazer polling/retry até o novo
+  `InRelease` ficar visível;
 - **E2E remoto no QEMU com rede**: imagem de perfil `release`, `apt update`,
   `apt upgrade` e instalação real de pacote baixado pela internet, validando
   assinatura, kernel ativo preservado, builds antigas ainda presentes no GRUB
@@ -441,16 +446,18 @@ release pode amadurecer depois.
   `InRelease`/`Release.gpg`;
 - `scripts/build-publish-repo.sh` para curadoria (última versão/revisão dos
   cinco pacotes Koma + 1 kernel + metapacote correspondente), validação do
-  `koma-base` release e período de graça via `--previous-repo`;
+  `koma-base` release e opção local/manual `--previous-repo` (não usada pelo
+  workflow);
 - `scripts/upload-kernel-release.sh` (usa `gh`, tag de distribuição
   `v<release-name>` sem prefixo `koma-`, não Build ID; cria/atualiza Release em
   rascunho apontando para o commit atual, falha em tag/Release publicada, anexa
   `.deb` do kernel e imagem opcional da mesma release, `--publish`);
-- `.github/workflows/release.yml` (`release: [published]` e
-  `workflow_dispatch` idempotente, checkout explícito de `refs/tags/<tag>`,
-  validação de exatamente um kernel versionado + metapacote correspondente e
-  imagem da mesma release, `contents: read` no build, `pages: write` +
-  `id-token: write` no deploy, environment `production` para secrets);
+- `.github/workflows/release.yml` (`push` em `release/apt` e
+  `workflow_dispatch` manual, checkout da `release/apt`, seleção da Release
+  publicada mais recente com um kernel versionado + metapacote correspondente,
+  recompilação dos cinco pacotes Koma, geração do repo curado do zero,
+  `contents: read` no build, `pages: write` + `id-token: write` no deploy,
+  environment `production` para secrets);
 - `scripts/build-rootfs.sh` + `scripts/lib/rootfs-customize.sh` com bootstrap
   local temporário assinado pela chave do perfil, remoção no perfil `release`
   de `/system/data/koma/repo` e da fonte temporária, `active-build`
@@ -465,9 +472,11 @@ release pode amadurecer depois.
 
 Configuração inicial no GitHub e comandos de publicação estão no
 [README](../README.md) e em `docs/ARQUITETURA.md` §10.4: Pages com
-Source=GitHub Actions, environment `production` protegido com secrets
-`KOMA_GPG_PRIVATE_KEY` e `KOMA_GPG_PASSPHRASE` opcional, chave pública em
-`config/koma-archive-keyring.gpg` e workflow na branch padrão.
+Source=GitHub Actions, branch `release/apt` protegida com PR vindo da `main`
+e permitida no environment `github-pages`, environment `production` protegido
+com secrets `KOMA_GPG_PRIVATE_KEY` e `KOMA_GPG_PASSPHRASE` opcional, chave
+pública em `config/koma-archive-keyring.gpg` e workflow presente na branch
+padrão e na `release/apt`.
 
 **Critério de aceite 2D:** na VM QEMU com rede habilitada e `koma.sources`
 apontando para o repositório HTTPS, executar `apt update` e `apt upgrade`

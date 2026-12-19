@@ -325,10 +325,10 @@ make build   # ou ./scripts/build-kernel.sh
 # imprime [PASS] kernel-builder 6.18.69-koma.1
 ```
 
-No estado atual (`6.18.64` com builds `.1`/`.2` em `build/output`), a próxima
-build de `6.18.64` é `6.18.64-koma.3`; depois da primeira build de `6.18.69`,
-voltar para `6.18.64` continua em `.4`, sem misturar as sequências. Para testes
-isolados, `scripts/build-kernel.sh` aceita `KOMA_BUILD_CACHE_DIR`,
+No estado atual (`6.18.64` com builds `.1`/`.2`/`.3` em `build/output`), a
+próxima build de `6.18.64` é `6.18.64-koma.4`; builds de outras versões de
+kernel não alteram essa sequência. Para testes isolados,
+`scripts/build-kernel.sh` aceita `KOMA_BUILD_CACHE_DIR`,
 `KOMA_BUILD_OUTPUT_DIR` e `KOMA_BUILD_SOURCE_DIR` no lugar de `build/cache`,
 `build/output` e `build/kernel-source`.
 
@@ -336,17 +336,19 @@ isolados, `scripts/build-kernel.sh` aceita `KOMA_BUILD_CACHE_DIR`,
 
 O repositório APT publicado fica em GitHub Pages, servido a partir de
 `https://komalinux.github.io/komalinux/` (configurável em `KOMA_REPO_URL`). O
-workflow `.github/workflows/release.yml` roda em `release: [published]` ou
-`workflow_dispatch`, faz checkout explícito da tag da release
-(`refs/tags/<tag>`, não da branch `main`), valida que a release tem exatamente
-um pacote versionado `koma-kernel-<build-id>` e o metapacote `koma-kernel`
-correspondente (e, se houver imagem, que o `.img` pertence à mesma release),
-baixa os `.deb` do kernel dos assets do Release, compila os crates Rust e
-`koma-base` no perfil `release`, monta o repositório curado (última revisão de
-cada pacote + 1 kernel), assina `Release.gpg`/`InRelease` com a chave oficial e
-publica `dists/`, `pool/` e `.nojekyll` como artefato do Pages
-(`upload-pages-artifact` + `deploy-pages`). O CI **não** compila kernel nem
-monta a imagem `.img`.
+workflow `.github/workflows/release.yml` roda em `push` na branch `release/apt`
+(merge do PR vindo da `main`) ou manualmente via `workflow_dispatch`. Ele faz
+checkout da `release/apt`, procura a Release publicada mais recente (ordenada
+por data) que tenha exatamente um pacote versionado
+`koma-kernel-<build-id>` e o metapacote
+`koma-kernel_<build-id>-1_all.deb` correspondente, baixa esses dois `.deb`,
+recompila os cinco pacotes Koma (`koma-base`, `koma`, `komad`, `komasys` e
+`koma-tests`) a partir da branch no perfil `release`, monta o repositório
+curado do zero (última revisão de cada pacote + 1 kernel), assina
+`Release.gpg`/`InRelease` com a chave oficial e publica `dists/`, `pool/` e
+`.nojekyll` como artefato do Pages (`upload-pages-artifact` +
+`deploy-pages`). O CI **não** compila kernel nem monta a imagem `.img`; uma
+Release nova de kernel não dispara o workflow.
 
 A tag do GitHub Release representa a **release da distribuição**, não o Build
 ID do kernel: é o nome de `scripts/lib/release-name.sh` com o prefixo `koma-`
@@ -360,7 +362,8 @@ trocado por `v`. Exemplos:
 
 Não há tag própria por build de kernel (`koma.2`, `koma.3`, ...); kernels
 antigos ficam arquivados como assets das Releases antigas, fora do `pool/` do
-Pages.
+Pages. A Release serve como arquivo dos `.deb` do kernel; a publicação no Pages
+acontece pelo push/merge na `release/apt` ou por `workflow_dispatch` manual.
 
 Configuração inicial no GitHub:
 
@@ -369,16 +372,20 @@ Configuração inicial no GitHub:
 2. **Environment:** crie o environment `production` em
    *Settings → Environments* com as regras de proteção desejadas (por exemplo,
    exigir aprovação e restringir à branch padrão). O job de deploy usa o
-   environment `github-pages`.
-3. **Secrets:** em `production`, cadastre `KOMA_GPG_PRIVATE_KEY` com a chave
+   environment `github-pages`; em *Deployment branches and tags*, permita a
+   branch `release/apt` (além de `main`/tags `v*` já existentes).
+3. **Branch de publicação:** crie `release/apt` e proteja-a para exigir PR
+   vindo da `main`, sem push direto nem force-push.
+4. **Secrets:** em `production`, cadastre `KOMA_GPG_PRIVATE_KEY` com a chave
    privada ASCII-armored da chave oficial de assinatura do repositório e,
    opcionalmente, `KOMA_GPG_PASSPHRASE`. Nunca faça commit da chave privada.
-4. **Chave pública:** versione a chave pública oficial em
+5. **Chave pública:** versione a chave pública oficial em
    `config/koma-archive-keyring.gpg` (recomendado) ou deixe o workflow
    exportá-la da chave importada no CI. O fingerprint pode ser informado em
    `KOMA_GPG_FINGERPRINT`; se houver uma única chave no keyring, é derivado
    automaticamente.
-5. **Workflow:** mantenha o arquivo na branch padrão do repositório; ele já
+6. **Workflow:** mantenha o arquivo na branch padrão (necessária para
+   `workflow_dispatch`) e na `release/apt` (para o gatilho de `push`); ele já
    declara `contents: read` para baixar assets e `pages: write` +
    `id-token: write` no job do Pages.
 
@@ -410,7 +417,9 @@ TAG="v${BASE#koma-}"                        # ex.: v0.2-alpha-20261218
 IMAGE="build/output/<build-id>/${BASE}.img"
 ./scripts/upload-kernel-release.sh --tag "$TAG" --build-id <build-id> \
   --image "$IMAGE"
-# Revise e publique o draft no GitHub (ou use --publish); o workflow publica o Pages.
+# Revise e publique o draft no GitHub (ou use --publish).
+# A Release publicada não dispara o Pages; faça merge/push na release/apt
+# ou rode manualmente workflow_dispatch em Publish APT repository.
 ```
 
 Sem `--tag`, o helper deriva a tag de `scripts/lib/release-name.sh` (com
@@ -453,12 +462,14 @@ antes de fechar a imagem) e valida `apt update`, download/instalação real,
 `apt upgrade`, kernel ativo preservado, builds antigas no GRUB e boot após o
 upgrade.
 
-O Pages/CDN pode manter o índice antigo em cache por cerca de 10 minutos. Para
-evitar 404 em arquivos antigos do `pool/` nesse período, o workflow baixa os
-arquivos do `pool` da publicação anterior e os mantém no novo artefato sem
-indexá-los (`build-publish-repo.sh --previous-repo`). Quando o volume ou a
-banda justificarem, o fallback documentado é um repositório *flat*/CDN/VPS ou
-R2, mantendo o mesmo layout e `KOMA_REPO_URL`.
+O Pages/CDN pode manter o índice antigo em cache por cerca de 10 minutos. O
+workflow atual gera o repositório do zero e não reaproveita o `pool/` antigo;
+arquivos antigos não incluídos na nova publicação deixam de existir. Para
+preservar arquivos antigos em publicações locais/manuais,
+`scripts/build-publish-repo.sh` ainda aceita `--previous-repo`, mas o CI não
+usa essa opção. Quando o volume ou a banda justificarem, o fallback documentado
+é um repositório *flat*/CDN/VPS ou R2, mantendo o mesmo layout e
+`KOMA_REPO_URL`.
 
 ### QEMU manual no host
 
