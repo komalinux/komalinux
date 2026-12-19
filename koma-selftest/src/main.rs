@@ -628,7 +628,7 @@ fn check_installed_builds_and_menu() -> Result<Vec<String>, String> {
         if !menu.contains(&kernel) {
             return Err(format!("GRUB menu is missing the kernel: {kernel}"));
         }
-        let initramfs = format!("/system/data/koma/builds/{build}/initramfs.cpio");
+        let initramfs = format!("/system/data/koma/builds/{build}/initramfs.cpio.zst");
         if !menu.contains(&initramfs) {
             return Err(format!("GRUB menu is missing the initramfs: {initramfs}"));
         }
@@ -2051,7 +2051,8 @@ fn run_apt_selftest(suite: &str) {
         println!("[INFO] apt: pacotes Koma instalados e systemd ausente");
 
         for path in [
-            "/system/config/apt/keyrings/koma.gpg",
+            "/usr/share/keyrings/koma-archive-keyring.gpg",
+            "/linux/resources/share/keyrings/koma-archive-keyring.gpg",
             "/system/data/koma/repo/dists/koma/Release",
             "/system/data/koma/repo/dists/koma/InRelease",
             "/system/data/koma/repo/dists/koma/Release.gpg",
@@ -2062,13 +2063,16 @@ fn run_apt_selftest(suite: &str) {
                 return Err(format!("{path} is not a regular file"));
             }
         }
+        if Path::new("/system/config/apt/keyrings/koma.gpg").exists() {
+            return Err("legacy /etc/apt/keyrings/koma.gpg must not exist".to_string());
+        }
         let sources = fs::read_to_string("/system/config/apt/sources.list.d/koma.sources")
             .map_err(|error| format!("cannot read koma.sources: {error}"))?;
         if !sources.contains("file:///system/data/koma/repo") {
             return Err("koma.sources does not point to the local repository".to_string());
         }
-        if !sources.contains("Signed-By: /etc/apt/keyrings/koma.gpg") {
-            return Err("koma.sources does not use the embedded keyring".to_string());
+        if !sources.contains("Signed-By: /usr/share/keyrings/koma-archive-keyring.gpg") {
+            return Err("koma.sources does not use the canonical archive keyring".to_string());
         }
         let os_release = fs::read_to_string("/etc/os-release")
             .map_err(|error| format!("cannot read /etc/os-release: {error}"))?;
@@ -2131,8 +2135,262 @@ fn run_apt_selftest(suite: &str) {
     power_off();
 }
 
+const APT_REMOTE_SELFTEST_MARKER: &str = "/system/data/koma/apt-remote-selftest-state";
+
+fn wait_for_apt_update_remote(timeout_ms: u64) -> Result<String, String> {
+    let attempts = (timeout_ms / 2_000).max(1);
+    let mut last_error = String::new();
+    for _ in 0..attempts {
+        match run_apt_koma(&["update"]) {
+            Ok(output) => return Ok(output),
+            Err(error) => last_error = error,
+        }
+        std::thread::sleep(Duration::from_millis(2_000));
+    }
+    Err(format!(
+        "remote apt-get update did not succeed within {timeout_ms} ms: {last_error}"
+    ))
+}
+
+fn check_retention_conf(active: &str) -> Result<(), String> {
+    let conf = fs::read_to_string("/system/config/apt/apt.conf.d/01koma-kernel-retention")
+        .map_err(|error| format!("cannot read kernel retention APT config: {error}"))?;
+    let escaped = active.replace('.', "\\.");
+    let pattern = format!("^koma-kernel-{escaped}$");
+    if !conf.contains(&pattern) {
+        return Err(format!(
+            "kernel retention config does not protect the active build {active}"
+        ));
+    }
+    Ok(())
+}
+
+fn run_apt_remote_selftest(suite: &str) {
+    println!("[INFO] running remote apt selftest {suite}");
+    let result = (|| -> Result<&'static str, String> {
+        if !is_definitive_root() {
+            return Err("remote apt selftest requires the definitive ext4 root".to_string());
+        }
+        let pid1 = fs::read_to_string("/proc/1/comm")
+            .map_err(|error| format!("cannot read /proc/1/comm: {error}"))?;
+        if pid1.trim() != "komad" {
+            return Err(format!("PID 1 is {}, expected komad", pid1.trim()));
+        }
+
+        for (path, target) in [
+            ("/usr", "/linux/resources"),
+            ("/etc", "/system/config"),
+            ("/var", "/system/data"),
+            ("/bin", "/linux/resources/bin"),
+            ("/sbin", "/linux/resources/sbin"),
+            ("/lib", "/linux/resources/lib"),
+            ("/lib64", "/linux/resources/lib64"),
+            ("/boot", "/linux/boot"),
+            ("/srv", "/system/data"),
+            ("/tmp", "/system/temp"),
+        ] {
+            expect_root_symlink(path, target)?;
+        }
+        for (alias, canonical) in [
+            ("/bin", "/usr/bin"),
+            ("/sbin", "/usr/sbin"),
+            ("/lib", "/usr/lib"),
+            ("/lib64", "/usr/lib64"),
+        ] {
+            expect_same_inode(alias, canonical)?;
+        }
+        println!("[INFO] apt-remote: canonical root symlinks preservados");
+
+        for package in ["systemd", "systemd-sysv", "libpam-systemd"] {
+            if dpkg_package_installed(package)? {
+                return Err(format!("{package} must not be installed"));
+            }
+        }
+        for package in ["koma-base", "koma", "komad", "komasys", "koma-tests"] {
+            if !dpkg_package_installed(package)? {
+                return Err(format!("{package} is not installed"));
+            }
+        }
+        println!("[INFO] apt-remote: pacotes Koma instalados e systemd ausente");
+
+        for path in [
+            "/usr/share/keyrings/koma-archive-keyring.gpg",
+            "/linux/resources/share/keyrings/koma-archive-keyring.gpg",
+        ] {
+            let metadata = fs::metadata(path)
+                .map_err(|error| format!("required APT keyring {path} is missing: {error}"))?;
+            if !metadata.is_file() || metadata.len() == 0 {
+                return Err(format!("{path} is not a non-empty regular file"));
+            }
+        }
+        if Path::new("/system/data/koma/repo").exists() {
+            return Err(
+                "release production image must not contain /system/data/koma/repo".to_string(),
+            );
+        }
+        if Path::new("/etc/apt/sources.list.d/koma-bootstrap.sources").exists() {
+            return Err("temporary bootstrap source leaked into the image".to_string());
+        }
+        let sources = fs::read_to_string("/system/config/apt/sources.list.d/koma.sources")
+            .map_err(|error| format!("cannot read koma.sources: {error}"))?;
+        if !sources.contains("URIs: https://") || sources.contains("file://") {
+            return Err("release koma.sources must use an HTTPS repository".to_string());
+        }
+        if !sources.contains("Signed-By: /usr/share/keyrings/koma-archive-keyring.gpg") {
+            return Err("koma.sources does not use the canonical archive keyring".to_string());
+        }
+        let os_release = fs::read_to_string("/etc/os-release")
+            .map_err(|error| format!("cannot read /etc/os-release: {error}"))?;
+        if !os_release.contains("ID=koma") {
+            return Err("/etc/os-release does not identify Koma".to_string());
+        }
+        println!("[INFO] apt-remote: repositório HTTPS, chave e identidade validados");
+
+        let phase = match fs::read_to_string(APT_REMOTE_SELFTEST_MARKER) {
+            Ok(value) if value.starts_with("boot1\n") => "boot2",
+            Ok(value) => {
+                return Err(format!(
+                    "unexpected remote apt selftest marker contents: {value:?}"
+                ));
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => "boot1",
+            Err(error) => return Err(format!("cannot read remote apt selftest marker: {error}")),
+        };
+
+        match phase {
+            "boot1" => {
+                wait_for_nmcli(20_000)?;
+                let interface = wired_interface()?;
+                if wait_for_ipv4(&interface, 10_000).is_err() {
+                    create_network_profile(&interface)?;
+                }
+                let _address = wait_for_ipv4(&interface, 60_000)?;
+                let nameserver = wait_for_resolver_config(10_000)?;
+
+                wait_for_apt_update_remote(120_000)?;
+                println!("[INFO] apt-remote: apt-get update remoto concluído");
+
+                let active_before = active_build_id()?;
+                let _installed_before = check_installed_builds_and_menu()?;
+
+                // Force a real download from the remote repository rather
+                // than relying on the package cache.
+                run_apt_koma(&["remove", "-y", "koma-tests"])?;
+                if Path::new("/linux/resources/bin/koma-selftest").exists() {
+                    return Err("koma-selftest still exists after removing koma-tests".to_string());
+                }
+                run_apt_koma(&["install", "-y", "--no-install-recommends", "koma-tests"])?;
+                if !Path::new("/linux/resources/bin/koma-selftest").exists() {
+                    return Err(
+                        "koma-tests was not downloaded and reinstalled remotely".to_string()
+                    );
+                }
+                run_apt_koma(&["install", "-y", "--reinstall", "komasys"])?;
+                println!("[INFO] apt-remote: download/instalação remota validada");
+
+                run_apt_koma(&["upgrade", "-y"])?;
+                println!("[INFO] apt-remote: apt-get upgrade remoto concluído");
+
+                let active_after = active_build_id()?;
+                if active_after != active_before {
+                    return Err(format!(
+                        "active kernel changed across remote upgrade: {active_before} -> {active_after}"
+                    ));
+                }
+                let active_package = format!("koma-kernel-{active_after}");
+                if !dpkg_package_installed(&active_package)? {
+                    return Err(format!(
+                        "active kernel package {active_package} was removed by the upgrade"
+                    ));
+                }
+                check_retention_conf(&active_after)?;
+                let installed_after = check_installed_builds_and_menu()?;
+                for build in &_installed_before {
+                    if !installed_after.iter().any(|item| item == build) {
+                        return Err(format!(
+                            "build {build} disappeared from GRUB after the upgrade"
+                        ));
+                    }
+                }
+                println!(
+                    "[INFO] apt-remote: kernel ativo preservado e builds antigas no GRUB ({})",
+                    installed_after.join(", ")
+                );
+
+                write_atomic(
+                    Path::new(APT_REMOTE_SELFTEST_MARKER),
+                    format!("boot1\n{active_after}\n{}\n", installed_after.join(",")).as_bytes(),
+                )?;
+                unsafe {
+                    libc::sync();
+                }
+                println!(
+                    "[INFO] apt-remote: DNS {nameserver}, builds {installed_after:?}, marcador para boot2 gravado"
+                );
+                Ok("boot1")
+            }
+            "boot2" => {
+                let marker = fs::read_to_string(APT_REMOTE_SELFTEST_MARKER)
+                    .map_err(|error| format!("cannot read remote apt marker: {error}"))?;
+                let mut lines = marker.lines();
+                let _phase = lines.next();
+                let expected_active = lines
+                    .next()
+                    .ok_or_else(|| "remote apt marker has no active build".to_string())?;
+                let expected_installed = lines
+                    .next()
+                    .ok_or_else(|| "remote apt marker has no installed builds".to_string())?;
+
+                let active = active_build_id()?;
+                if active != expected_active {
+                    return Err(format!(
+                        "active kernel changed across reboot: {active} != {expected_active}"
+                    ));
+                }
+                let active_package = format!("koma-kernel-{active}");
+                if !dpkg_package_installed(&active_package)? {
+                    return Err(format!(
+                        "active kernel package {active_package} is missing after reboot"
+                    ));
+                }
+                check_retention_conf(&active)?;
+                let installed = check_installed_builds_and_menu()?;
+                for build in expected_installed
+                    .split(',')
+                    .filter(|value| !value.is_empty())
+                {
+                    if !installed.iter().any(|item| item == build) {
+                        return Err(format!("build {build} disappeared from GRUB after reboot"));
+                    }
+                }
+                fs::remove_file(APT_REMOTE_SELFTEST_MARKER)
+                    .map_err(|error| format!("cannot remove remote apt marker: {error}"))?;
+                println!("[INFO] apt-remote: boot após upgrade validado com kernel ativo {active}");
+                Ok("boot2")
+            }
+            _ => unreachable!(),
+        }
+    })();
+
+    match result {
+        Ok(phase) => {
+            println!("[PASS] {suite} {phase}");
+            if phase == "boot2" {
+                println!("[PASS] {suite}");
+            }
+        }
+        Err(error) => println!("[FAIL] {suite}: {error}"),
+    }
+    power_off();
+}
+
 fn run_selftest(suite: &str) {
     println!("[INFO] running selftest {suite}");
+
+    if suite.starts_with("qemu-apt-remote-") {
+        run_apt_remote_selftest(suite);
+        return;
+    }
 
     if suite.starts_with("qemu-apt-") {
         run_apt_selftest(suite);

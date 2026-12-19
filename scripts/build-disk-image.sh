@@ -11,6 +11,8 @@ set -Eeuo pipefail
 # mke2fs -E offset, then populated with mtools and mke2fs -d.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export KOMA_REPO_PROFILE="${KOMA_REPO_PROFILE:-local}"
+export KOMA_REPO_URL="${KOMA_REPO_URL:-https://komalinux.github.io/komalinux/}"
 BUILD_ID="${1:-}"
 SECONDARY_BUILD_IDS=()
 if (( $# > 1 )); then
@@ -38,6 +40,8 @@ usage() {
     echo "       KOMA_GRUB_DEFAULT_BUILD (default: first build; must be one of the installed builds)"
     echo "       KOMA_ROOTFS_APT (default 1; 0 uses the legacy initramfs-tree root)"
     echo "       KOMA_TEST_IMAGE (default 0; 1 installs koma-tests and builds the test rootfs)"
+    echo "       KOMA_REPO_PROFILE (default local; release builds the production HTTPS image)"
+    echo "       KOMA_REPO_URL (HTTPS repository URL for the release profile)"
 }
 
 if [[ "${BUILD_ID}" == "--help" || "${BUILD_ID}" == "-h" ]]; then
@@ -53,6 +57,7 @@ if [[ -z "$BUILD_ID" ]]; then
             candidate="${build_dir##*/}"
             [[ "$candidate" =~ $BUILD_ID_RE ]] || continue
             [[ -s "$build_dir/vmlinuz" ]] || continue
+            [[ -s "$build_dir/initramfs.cpio.zst" ]] || continue
             [[ -s "$build_dir/manifest.json" ]] || continue
             [[ -s "$build_dir/modules.tar.zst" ]] || continue
             [[ -s "$build_dir/signing_key.x509" ]] || continue
@@ -195,7 +200,6 @@ require_build_artifacts() {
     done
 
     if [[ ! -d "$dir/mvp-initramfs" ||
-          ! -s "$dir/mvp-initramfs.cpio" ||
           ! -s "$dir/initramfs.cpio.zst" ||
           ! -x "$dir/mvp-initramfs/linux/resources/bin/systemd-udevd" ||
           ! -x "$dir/mvp-initramfs/linux/resources/bin/modprobe" ||
@@ -206,7 +210,6 @@ require_build_artifacts() {
         "$ROOT/scripts/build-initramfs.sh" "$target"
     fi
     [[ -d "$dir/mvp-initramfs" ]] || fail "initramfs tree is missing: build/output/$target/mvp-initramfs"
-    [[ -s "$dir/mvp-initramfs.cpio" ]] || fail "raw initramfs is missing: build/output/$target/mvp-initramfs.cpio"
     [[ -s "$dir/initramfs.cpio.zst" ]] || fail "compressed initramfs is missing: build/output/$target/initramfs.cpio.zst"
     [[ -s "$dir/userland-manifest.json" ]] || fail "userland manifest is missing: build/output/$target/userland-manifest.json"
     [[ -s "$dir/userland-base-manifest.json" ]] || fail "userland base manifest is missing: build/output/$target/userland-base-manifest.json"
@@ -224,7 +227,6 @@ populate_build_cache() {
     mkdir -p "$dest/modules"
     cp "$src/vmlinuz" "$dest/vmlinuz"
     cp "$src/initramfs.cpio.zst" "$dest/initramfs.cpio.zst"
-    cp "$src/mvp-initramfs.cpio" "$dest/initramfs.cpio"
     cp "$src/manifest.json" "$dest/manifest.json"
     cp "$src/manifest.json.sig" "$dest/manifest.sig"
     cp "$src/signing_key.x509" "$dest/signing_key.x509"
@@ -420,6 +422,21 @@ if [[ "$ROOTFS_APT" == "1" ]]; then
     [[ -s "$ROOTFS_MANIFEST" ]] \
         || fail "rootfs manifest is missing: $ROOTFS_MANIFEST"
     cp -a "$ROOTFS_PATH/." "$ROOT_STAGE/"
+    if [[ "$KOMA_REPO_PROFILE" == "release" ]]; then
+        if [[ -e "$ROOT_STAGE/system/data/koma/repo" ]]; then
+            fail "release production image must not contain /system/data/koma/repo"
+        fi
+        koma_sources="$ROOT_STAGE/system/config/apt/sources.list.d/koma.sources"
+        [[ -s "$koma_sources" ]]             || fail "release image is missing /etc/apt/sources.list.d/koma.sources"
+        grep -Fxq "URIs: $KOMA_REPO_URL" "$koma_sources"             || fail "release image koma.sources does not point to $KOMA_REPO_URL"
+        grep -Fxq 'Signed-By: /usr/share/keyrings/koma-archive-keyring.gpg' "$koma_sources"             || fail "release image koma.sources does not use /usr/share/keyrings/koma-archive-keyring.gpg"
+        if grep -Fq 'file://' "$koma_sources"; then
+            fail "release image koma.sources must not contain a file:// URI"
+        fi
+        if compgen -G "$ROOT_STAGE/system/config/apt/sources.list.d/koma-bootstrap.sources" >/dev/null; then
+            fail "temporary bootstrap source leaked into the release image"
+        fi
+    fi
 else
     log "assembling the legacy initramfs-tree rootfs"
     cp -a "$ROOT/build/output/$BUILD_ID/mvp-initramfs/." "$ROOT_STAGE/"
@@ -511,14 +528,7 @@ compgen -G "$ROOT_STAGE/linux/resources/lib/firmware/iwlwifi-*.ucode" >/dev/null
     || fail "D-Bus launch helper is missing from the disk root"
 
 for build_id in "${ALL_BUILD_IDS[@]}"; do
-    if [[ "$ROOTFS_APT" == "1" ]]; then
-        [[ -s "$ROOT_STAGE/linux/resources/lib/modules/$build_id/modules.dep" ]] \
-            || fail "module catalog for $build_id is incomplete under /linux/resources/lib/modules"
-        resolved_vmlinuz="$(resolve_in_rootfs "$ROOT_STAGE/system/data/koma/builds/$build_id/vmlinuz")" \
-            || fail "build registry for $build_id is missing under /system/data/koma/builds"
-        [[ -s "$resolved_vmlinuz" ]] \
-            || fail "build registry for $build_id has no kernel payload"
-    else
+    if [[ "$ROOTFS_APT" != "1" ]]; then
         populate_build_cache "$build_id"
         install_linux_module_catalog "$build_id"
     fi
@@ -526,11 +536,19 @@ done
 for build_id in "${ALL_BUILD_IDS[@]}"; do
     [[ -s "$ROOT_STAGE/linux/resources/lib/modules/$build_id/modules.dep" ]] \
         || fail "module catalog for $build_id is incomplete under /linux/resources/lib/modules"
+    resolved_vmlinuz="$(resolve_in_rootfs "$ROOT_STAGE/system/data/koma/builds/$build_id/vmlinuz")" \
+        || fail "build registry for $build_id is missing vmlinuz under /system/data/koma/builds"
+    [[ -s "$resolved_vmlinuz" ]] \
+        || fail "build registry for $build_id has no kernel payload"
+    resolved_initramfs="$(resolve_in_rootfs "$ROOT_STAGE/system/data/koma/builds/$build_id/initramfs.cpio.zst")" \
+        || fail "build registry for $build_id is missing initramfs.cpio.zst under /system/data/koma/builds"
+    [[ -s "$resolved_initramfs" ]] \
+        || fail "build registry for $build_id has no compressed initramfs payload"
 done
 
 # /linux/boot keeps the factory kernel/initramfs and the recovery stub copy.
 cp "$ROOT/build/output/$BUILD_ID/vmlinuz" "$ROOT_STAGE/linux/boot/vmlinuz"
-cp "$ROOT/build/output/$BUILD_ID/mvp-initramfs.cpio" "$ROOT_STAGE/linux/boot/initramfs.cpio"
+cp "$ROOT/build/output/$BUILD_ID/initramfs.cpio.zst" "$ROOT_STAGE/linux/boot/initramfs.cpio.zst"
 cp "$STUB_CFG" "$ROOT_STAGE/linux/boot/grub-stub.cfg"
 
 cp "$MENU_CFG" "$ROOT_STAGE/system/data/koma/boot/grub.cfg"
@@ -616,7 +634,9 @@ mdir "${ESP_MTOOLS[@]}" ::/EFI/koma/grub.cfg >/dev/null || fail "EFI/koma/grub.c
 grep -q "# Default build: $DEFAULT_BUILD" "$MENU_CFG" || fail "menu does not mark the default build"
 for build_id in "${ALL_BUILD_IDS[@]}"; do
     grep -q "menuentry \"Koma OS $build_id\"" "$MENU_CFG" || fail "menu does not list build $build_id"
-    grep -q "/system/data/koma/builds/$build_id/vmlinuz" "$MENU_CFG" || fail "menu does not reference build $build_id"
+    grep -q "linux /system/data/koma/builds/$build_id/vmlinuz " "$MENU_CFG" || fail "menu does not reference build $build_id kernel"
+    grep -q "initrd /system/data/koma/builds/$build_id/initramfs.cpio.zst$" "$MENU_CFG" \
+        || fail "menu does not reference compressed initramfs for build $build_id"
 done
 
 python3 - \

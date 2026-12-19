@@ -6,6 +6,7 @@
 #   make rebuild # recompila crates + initramfs + imagem (sem kernel)
 #   make test    # suítes E2E no QEMU
 #   make deb     # pacotes .deb dos binários Rust
+#   make publish-repo / upload-kernel-release  # publicação release (2D)
 #   make run     # boot interativo no host
 #   make all     # check + build + test
 #
@@ -22,11 +23,31 @@ DOCKER := ./scripts/docker-dev.sh
 HOST ?= 0
 BUILD_ID ?=
 PKG ?=
+TAG ?=
+IMAGE ?=
+PUBLISH ?=
 
 export KOMA_CONTAINER_ENGINE
 export KOMA_DEV_IMAGE
 export KOMA_DISK_IMAGE
 export KOMA_GRUB_TIMEOUT
+export KOMA_REPO_PROFILE
+export KOMA_REPO_URL
+export KOMA_PUBLISH_OUT
+export KOMA_E2E_REMOTE
+export KOMA_REPO_POLL_ATTEMPTS
+export KOMA_REPO_POLL_INTERVAL_SECONDS
+export KOMA_REMOTE_DISK_IMAGE
+export KOMA_REMOTE_SECONDARY_BUILD_ID
+export KOMA_GPG_FINGERPRINT
+export KOMA_GPG_PRIVATE_KEY_FILE
+export KOMA_GPG_PRIVATE_KEY
+export KOMA_GPG_PASSPHRASE
+export KOMA_APT_GNUPGHOME
+export KOMA_APT_RELEASE_PUBLIC_KEY
+export KOMA_APT_PUBLIC_KEY
+export KOMA_APT_KEY_CACHE
+export KOMA_APT_KEY_FINGERPRINT_FILE
 
 ifeq ($(HOST),1)
   CARGO := cargo
@@ -41,6 +62,9 @@ ifeq ($(HOST),1)
   do_disk := ./scripts/build-disk-image.sh
   do_test_packages := ./tests/run.sh packages
   do_e2e := ./tests/run.sh e2e
+  do_e2e_remote := ./tests/run.sh e2e-remote
+  do_publish_repo := ./scripts/build-publish-repo.sh
+  do_upload_release := ./scripts/upload-kernel-release.sh
 else
   CARGO := $(DOCKER) run cargo
   do_check := $(DOCKER) static
@@ -54,9 +78,12 @@ else
   do_disk := $(DOCKER) disk
   do_test_packages := $(DOCKER) packages
   do_e2e := $(DOCKER) e2e
+  do_e2e_remote := KOMA_E2E_REMOTE=1 $(DOCKER) e2e-remote
+  do_publish_repo := $(DOCKER) publish-repo
+  do_upload_release := $(DOCKER) upload-release
 endif
 
-.PHONY: help setup hooks release-name check build prepare disk repo rootfs rebuild test deb kernel-deb test-packages run all clean
+.PHONY: help setup hooks release-name check build prepare disk repo rootfs rebuild test deb kernel-deb test-packages publish-repo upload-kernel-release test-remote run all clean
 
 help: ## Mostra esta ajuda
 	@echo "Koma OS — comandos principais"
@@ -123,6 +150,15 @@ kernel-deb: ## Pacote .deb do kernel + metapacote (BUILD_ID=<id> opcional)
 
 test-packages: ## Valida os .deb de make deb e make kernel-deb
 	$(do_test_packages)
+
+publish-repo: ## Gera o repositório release curado/assinado para GitHub Pages
+	$(do_publish_repo) $(if $(BUILD_ID),--build-id "$(BUILD_ID)")
+
+upload-kernel-release: ## Cria/atualiza Release rascunho e anexa .deb do kernel (TAG= IMAGE= PUBLISH=1)
+	$(do_upload_release) --tag "$(TAG)" $(if $(BUILD_ID),--build-id "$(BUILD_ID)") $(if $(IMAGE),--image "$(IMAGE)") $(if $(filter 1,$(PUBLISH)),--publish)
+
+test-remote: ## E2E remoto opt-in contra GitHub Pages (KOMA_REPO_URL=...)
+	KOMA_E2E_REMOTE=1 $(do_e2e_remote) $(if $(BUILD_ID),"$(BUILD_ID)")
 
 run: ## Boot interativo no QEMU do host (requer make build)
 	KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --disk $(if $(BUILD_ID),"$(BUILD_ID)")

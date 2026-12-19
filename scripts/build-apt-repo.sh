@@ -1,17 +1,21 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Build the static local APT repository used by the Phase 2C disk image.
+# Build the static signed APT repository used by the local image and by the
+# release publication workflow (KOMA_REPO_PROFILE=local|release).
 #
 # Layout:
 #   <out>/dists/koma/Release{,.gpg}
 #   <out>/dists/koma/InRelease
 #   <out>/dists/koma/main/binary-amd64/Packages{,.gz}
 #   <out>/pool/main/<package>.deb
+#   <out>/.nojekyll
 #
-# The Release file is signed with the local test key from scripts/lib/apt-key.sh.
-# The repository is consumed through /etc/apt/sources.list.d/koma.sources
-# (file:///system/data/koma/repo) and the public key embedded in koma-base.
+# The Release file is signed with the key selected by scripts/lib/apt-key.sh
+# for KOMA_REPO_PROFILE: the local test key or the official release key.
+# The repository is consumed through /etc/apt/sources.list.d/koma.sources and
+# the public key embedded in koma-base at
+# /linux/resources/share/keyrings/koma-archive-keyring.gpg.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../config/release.env
@@ -30,14 +34,15 @@ usage() {
     cat <<'EOF'
 usage: scripts/build-apt-repo.sh [--deb-dir DIR] [--out DIR]
 
-  Package the .deb files from make deb/make kernel-deb as a signed static APT
-  repository for the Phase 2C image.
+  Package .deb files as a signed static APT repository.
 
   env:
     KOMA_DEB_OUT       input .deb directory (default build/output/debs)
     KOMA_REPO_OUT      output repository directory (default build/output/repo)
     KOMA_REPO_SUITE    Release Suite (default koma)
     KOMA_REPO_COMPONENT Release Component (default main)
+    KOMA_REPO_PROFILE  local (default) or release key profile
+    KOMA_REPO_URL      HTTPS repository URL for the release profile
 EOF
 }
 
@@ -74,6 +79,8 @@ for command in dpkg-scanpackages apt-ftparchive gzip python3 gpg gpgv realpath; 
         || fail "required command is missing: $command"
 done
 
+koma_apt_profile_validate
+
 [[ -d "$DEB_DIR" ]] || fail "package directory does not exist: $DEB_DIR"
 DEB_DIR="$(realpath -m "$DEB_DIR")"
 OUT_DIR="$(realpath -m "$OUT_DIR")"
@@ -95,6 +102,7 @@ DIST_DIR="$OUT_DIR/dists/$SUITE"
 BINARY_DIR="$DIST_DIR/$COMPONENT/binary-$ARCH"
 mkdir -p "$POOL_DIR" "$BINARY_DIR"
 : > "$OUT_DIR/.koma-apt-repo"
+: > "$OUT_DIR/.nojekyll"
 
 for deb in "${DEBS[@]}"; do
     target="$POOL_DIR/$(basename "$deb")"
@@ -120,12 +128,13 @@ apt-ftparchive \
     -o "APT::FTPArchive::Release::Version=$KOMA_VERSION" \
     -o "APT::FTPArchive::Release::Architectures=$ARCH" \
     -o "APT::FTPArchive::Release::Components=$COMPONENT" \
-    -o "APT::FTPArchive::Release::Description=Koma OS local package repository" \
+    -o "APT::FTPArchive::Release::Description=Koma OS ${KOMA_REPO_PROFILE} package repository" \
     release "$DIST_DIR" > "$release_tmp"
 mv "$release_tmp" "$DIST_DIR/Release"
 trap - EXIT
 
 fingerprint="$(koma_apt_key_ensure)"
+koma_apt_key_require_signing_key "$fingerprint"
 koma_apt_key_sign_release "$DIST_DIR/Release" "$fingerprint"
 
 gpgv --keyring "$KOMA_APT_PUBLIC_KEY" \
@@ -145,7 +154,7 @@ grep -Fxq "Architectures: $ARCH" "$DIST_DIR/Release" \
     || fail "Release has no Architectures: $ARCH"
 
 python3 - "$OUT_DIR" "$DEB_DIR" "$SUITE" "$COMPONENT" "$ARCH" \
-    "$fingerprint" "${DEBS[@]}" <<'PY'
+    "$fingerprint" "$KOMA_REPO_PROFILE" "${DEBS[@]}" <<'PY'
 import hashlib
 import json
 import os
@@ -160,6 +169,7 @@ from pathlib import Path
     component,
     arch,
     fingerprint,
+    profile,
     *debs,
 ) = sys.argv[1:]
 
@@ -180,6 +190,7 @@ manifest = {
     "suite": suite,
     "component": component,
     "architecture": arch,
+    "profile": profile,
     "key_fingerprint": fingerprint,
     "package_count": len(packages),
     "packages": sorted(packages, key=lambda item: item["file"]),
@@ -189,4 +200,4 @@ out.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="
 print(f"[INFO] apt-repo: manifest {out}")
 PY
 
-echo "[PASS] apt-repo $OUT_DIR"
+echo "[PASS] apt-repo $OUT_DIR ($KOMA_REPO_PROFILE)"

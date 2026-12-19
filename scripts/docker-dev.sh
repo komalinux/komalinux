@@ -40,7 +40,10 @@ usage: scripts/docker-dev.sh <command> [build-id|args...]
   deb         build the Rust binary and koma-base .deb packages
   kernel-deb  build the versioned kernel .deb and metapackage
   packages    validate the generated .deb packages
+  publish-repo build the curated signed release repository for Pages
+  upload-release create/update a draft GitHub Release and attach kernel .debs
   e2e         run the QEMU E2E suites (uses /dev/kvm when available)
+  e2e-remote  run the opt-in remote HTTPS/Pages E2E suite
   all         static + artifacts + prepare + e2e
   run ...     run an arbitrary command in the container
 
@@ -86,7 +89,14 @@ container_run() {
         KOMA_DISK_IMAGE KOMA_DISK_MANIFEST KOMA_DISK_SIZE KOMA_ESP_SIZE \
         KOMA_GRUB_STUB_OUT KOMA_GRUB_MENU_OUT KOMA_GRUB_TIMEOUT \
         KOMA_GRUB_EXTRA_CMDLINE KOMA_GRUB_DEFAULT_BUILD \
-        KOMA_DEB_OUT KOMA_REPO_OUT KOMA_QEMU_TIMEOUT_SECONDS KOMA_PREBUILT; do
+        KOMA_DEB_OUT KOMA_REPO_OUT KOMA_QEMU_TIMEOUT_SECONDS KOMA_PREBUILT \
+        KOMA_REPO_PROFILE KOMA_REPO_URL KOMA_PUBLISH_OUT \
+        KOMA_E2E_REMOTE KOMA_REPO_POLL_ATTEMPTS KOMA_REPO_POLL_INTERVAL_SECONDS \
+        KOMA_REMOTE_DISK_IMAGE KOMA_REMOTE_SECONDARY_BUILD_ID \
+        KOMA_GPG_FINGERPRINT KOMA_GPG_PRIVATE_KEY_FILE KOMA_GPG_PRIVATE_KEY \
+        KOMA_GPG_PASSPHRASE KOMA_APT_GNUPGHOME KOMA_APT_RELEASE_PUBLIC_KEY \
+        KOMA_APT_PUBLIC_KEY KOMA_APT_KEY_CACHE KOMA_APT_KEY_FINGERPRINT_FILE \
+        GH_TOKEN GH_HOST; do
         if [[ -n "${!var:-}" ]]; then
             args+=(-e "$var=${!var}")
         fi
@@ -122,7 +132,14 @@ container_run_root() {
         KOMA_DISK_IMAGE KOMA_DISK_MANIFEST KOMA_DISK_SIZE KOMA_ESP_SIZE \
         KOMA_GRUB_STUB_OUT KOMA_GRUB_MENU_OUT KOMA_GRUB_TIMEOUT \
         KOMA_GRUB_EXTRA_CMDLINE KOMA_GRUB_DEFAULT_BUILD \
-        KOMA_DEB_OUT KOMA_REPO_OUT KOMA_QEMU_TIMEOUT_SECONDS KOMA_PREBUILT; do
+        KOMA_DEB_OUT KOMA_REPO_OUT KOMA_QEMU_TIMEOUT_SECONDS KOMA_PREBUILT \
+        KOMA_REPO_PROFILE KOMA_REPO_URL KOMA_PUBLISH_OUT \
+        KOMA_E2E_REMOTE KOMA_REPO_POLL_ATTEMPTS KOMA_REPO_POLL_INTERVAL_SECONDS \
+        KOMA_REMOTE_DISK_IMAGE KOMA_REMOTE_SECONDARY_BUILD_ID \
+        KOMA_GPG_FINGERPRINT KOMA_GPG_PRIVATE_KEY_FILE KOMA_GPG_PRIVATE_KEY \
+        KOMA_GPG_PASSPHRASE KOMA_APT_GNUPGHOME KOMA_APT_RELEASE_PUBLIC_KEY \
+        KOMA_APT_PUBLIC_KEY KOMA_APT_KEY_CACHE KOMA_APT_KEY_FINGERPRINT_FILE \
+        GH_TOKEN GH_HOST; do
         if [[ -n "${!var:-}" ]]; then
             args+=(-e "$var=${!var}")
         fi
@@ -201,9 +218,22 @@ case "$MODE" in
         ensure_image
         container_run ./tests/run.sh packages
         ;;
+    publish-repo)
+        ensure_image
+        container_run ./scripts/build-publish-repo.sh "$@"
+        ;;
+    upload-release)
+        ensure_image
+        container_run ./scripts/upload-kernel-release.sh "$@"
+        ;;
     e2e)
         ensure_image
         container_run_root ./tests/run.sh e2e "$@"
+        chown_build_output
+        ;;
+    e2e-remote)
+        ensure_image
+        container_run_root ./tests/run.sh e2e-remote "$@"
         chown_build_output
         ;;
     all)

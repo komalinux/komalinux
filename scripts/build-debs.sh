@@ -9,7 +9,7 @@ set -Eeuo pipefail
 # in the output directory. koma-base uses KOMA_VERSION/KOMA_STAGE from
 # config/release.env and always uses Debian revision -1:
 #
-#   koma-base_<ver>~<stage>-1_all.deb     /etc identity, APT policies, helper
+#   koma-base_<ver>~<stage>-1_all.deb     /etc identity, APT policies, helpers
 #   koma_<ver>-<rev>_amd64.deb            /linux/resources/bin/koma
 #   komad_<ver>-<rev>_amd64.deb           /linux/resources/bin/komad
 #   komasys_<ver>-<rev>_amd64.deb         /linux/resources/bin/komasys
@@ -24,6 +24,8 @@ set -Eeuo pipefail
 #   KOMA_DEB_OUT         output directory (default: build/output/debs)
 #   KOMA_DEB_MAINTAINER  Maintainer field value
 #   KOMA_DEB_SKIP_BUILD  set to 1 to package existing release binaries
+#   KOMA_REPO_PROFILE    local (default) or release
+#   KOMA_REPO_URL        HTTPS repository URL for the release profile
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=../config/release.env
@@ -345,10 +347,30 @@ exit 0
 EOF
 }
 
+write_koma_base_postinst() {
+    local path="$1"
+
+    cat > "$path" <<'EOF'
+#!/bin/sh
+set -e
+
+case "$1" in
+    configure)
+        if [ -x /linux/resources/bin/koma-kernel-retention ]; then
+            /linux/resources/bin/koma-kernel-retention || true
+        fi
+        ;;
+esac
+
+exit 0
+EOF
+}
+
 build_koma_base() {
     local human_version
     local debian_version
     local fingerprint
+    local repo_uri
     local staging
     local package_root
     local temporary_deb
@@ -360,8 +382,10 @@ build_koma_base() {
     [[ "$KOMA_STAGE" =~ ^(alpha|beta|release|rc[0-9]+)$ ]] \
         || fail "invalid KOMA_STAGE in config/release.env: '$KOMA_STAGE'"
 
+    koma_apt_profile_validate
     human_version="$(koma_human_version)"
     debian_version="$(koma_debian_version)"
+    repo_uri="$(koma_apt_repo_uri)"
     fingerprint="$(koma_apt_key_ensure)"
 
     staging="$(mktemp -d "$WORK_DIR/koma-base.XXXXXX")"
@@ -370,13 +394,13 @@ build_koma_base() {
 
     mkdir -p \
         "$package_root/DEBIAN" \
-        "$package_root/etc/apt/keyrings" \
         "$package_root/etc/apt/preferences.d" \
         "$package_root/etc/apt/sources.list.d" \
         "$package_root/etc/koma" \
         "$package_root/etc/sudoers.d" \
         "$package_root/linux/resources/bin" \
-        "$package_root/linux/resources/lib/koma"
+        "$package_root/linux/resources/lib/koma" \
+        "$package_root/linux/resources/share/keyrings"
 
     cat > "$package_root/etc/os-release" <<EOF
 NAME="Koma OS"
@@ -411,16 +435,36 @@ Components: main non-free-firmware
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
 
-    cat > "$package_root/etc/apt/sources.list.d/koma.sources" <<'EOF'
+    cat > "$package_root/etc/apt/sources.list.d/koma.sources" <<EOF
 Types: deb
-URIs: file:///system/data/koma/repo
+URIs: ${repo_uri}
 Suites: koma
 Components: main
-Signed-By: /etc/apt/keyrings/koma.gpg
+Signed-By: /usr/share/keyrings/koma-archive-keyring.gpg
 EOF
 
+    if [[ "$KOMA_REPO_PROFILE" == "release" ]]; then
+        grep -Fq 'URIs: https://' "$package_root/etc/apt/sources.list.d/koma.sources" \
+            || fail "release profile koma.sources must use an HTTPS URI"
+        if grep -Fq 'file://' "$package_root/etc/apt/sources.list.d/koma.sources"; then
+            fail "release profile koma.sources must not reference a local file:// URI"
+        fi
+    else
+        grep -Fxq 'URIs: file:///system/data/koma/repo' \
+            "$package_root/etc/apt/sources.list.d/koma.sources" \
+            || fail "local profile koma.sources must point to file:///system/data/koma/repo"
+    fi
+
     install -D -m 0644 "$KOMA_APT_PUBLIC_KEY" \
-        "$package_root/etc/apt/keyrings/koma.gpg"
+        "$package_root/linux/resources/share/keyrings/koma-archive-keyring.gpg"
+    [[ -s "$package_root/linux/resources/share/keyrings/koma-archive-keyring.gpg" ]] \
+        || fail "koma-base archive keyring was not embedded"
+    if [[ "$KOMA_REPO_PROFILE" == "release" ]]; then
+        package_key_fingerprint="$(koma_apt_key_file_fingerprint \
+            "$package_root/linux/resources/share/keyrings/koma-archive-keyring.gpg")"
+        [[ "$package_key_fingerprint" == "$fingerprint" ]] \
+            || fail "koma-base release keyring does not match the official key fingerprint"
+    fi
     install -D -m 0644 "$ROOT/src/userland/etc/koma/logs.toml" \
         "$package_root/etc/koma/logs.toml"
 
@@ -434,18 +478,23 @@ EOF
         "$package_root/linux/resources/bin/koma-grub-menu"
     install -D -m 0644 "$ROOT/scripts/lib/grub-menu.sh" \
         "$package_root/linux/resources/lib/koma/grub-menu.sh"
+    install -D -m 0755 "$ROOT/scripts/koma-kernel-retention.sh" \
+        "$package_root/linux/resources/bin/koma-kernel-retention"
 
     write_control "koma-base" "$debian_version" "all" "$package_root" "admin" \
         "Koma OS distribution identity and package policies" \
-        "Provides /etc/os-release, /etc/issue, the local APT keyring and sources, pins, the sudo policy and the shared GRUB menu helper. The base-files files are diverted during installation." \
+        "Provides /etc/os-release, /etc/issue, the APT keyring and sources, pins, the sudo policy, the shared GRUB menu and kernel retention helpers. The base-files files are diverted during installation." \
         "base-files, sudo"
     write_koma_base_preinst "$package_root/DEBIAN/preinst"
+    write_koma_base_postinst "$package_root/DEBIAN/postinst"
     write_koma_base_postrm "$package_root/DEBIAN/postrm"
 
     find "$package_root" -type d -exec chmod 0755 {} +
     find "$package_root" -type f -exec chmod 0644 {} +
-    chmod 0755 "$package_root/DEBIAN/preinst" "$package_root/DEBIAN/postrm"
-    chmod 0755 "$package_root/linux/resources/bin/koma-grub-menu"
+    chmod 0755 "$package_root/DEBIAN/preinst" "$package_root/DEBIAN/postinst" \
+        "$package_root/DEBIAN/postrm"
+    chmod 0755 "$package_root/linux/resources/bin/koma-grub-menu" \
+        "$package_root/linux/resources/bin/koma-kernel-retention"
     chmod 0440 "$package_root/etc/sudoers.d/koma"
 
     temporary_deb="$staging/koma-base_${debian_version}_all.deb"
@@ -455,19 +504,24 @@ EOF
     validate_package "$temporary_deb" "koma-base" "$debian_version" "all" "/etc/os-release"
     for path in \
         /etc/issue \
-        /etc/apt/keyrings/koma.gpg \
         /etc/apt/preferences.d/koma-pins \
         /etc/apt/sources.list.d/debian.sources \
         /etc/apt/sources.list.d/koma.sources \
         /etc/koma/logs.toml \
         /etc/sudoers.d/koma \
         /linux/resources/bin/koma-grub-menu \
-        /linux/resources/lib/koma/grub-menu.sh; do
+        /linux/resources/bin/koma-kernel-retention \
+        /linux/resources/lib/koma/grub-menu.sh \
+        /linux/resources/share/keyrings/koma-archive-keyring.gpg; do
         require_content "$temporary_deb" "$path"
     done
+    if dpkg-deb --contents "$temporary_deb" | awk '{print $NF}' \
+        | grep -Fxq './etc/apt/keyrings/koma.gpg'; then
+        fail "koma-base must not use the legacy /etc/apt/keyrings/koma.gpg path"
+    fi
     mv "$temporary_deb" "$deb"
 
-    echo "[INFO] deb koma-base signed by $fingerprint"
+    echo "[INFO] deb koma-base profile=$KOMA_REPO_PROFILE signed by $fingerprint"
     echo "[PASS] deb $deb"
 }
 

@@ -6,11 +6,14 @@ set -Eeuo pipefail
 # koma-kernel metapackage).
 #
 # The checks cover metadata, payload paths, POSIX syntax of maintainer scripts,
-# the identity/policy contract of koma-base, the kernel payload layout under
-# /linux, and the absence of static payload under /var or /system.
+# the identity/policy contract of koma-base (local and release repository
+# profiles), kernel retention helpers and postinst/postrm state, the kernel
+# payload layout under /linux (initramfs.cpio.zst only), and the absence of
+# static payload under /var or /system.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 DEB_DIR="${KOMA_DEB_OUT:-$ROOT/build/output/debs}"
+PROFILE_REQUEST="${KOMA_REPO_PROFILE:-auto}"
 
 # shellcheck source=../../config/release.env
 source "$ROOT/config/release.env"
@@ -27,6 +30,307 @@ fail() {
 
 pass() {
     echo "[PASS] $*"
+}
+
+key_fingerprint() {
+    local file="$1"
+    gpg --batch --with-colons --show-keys "$file" 2>/dev/null |
+        awk -F: '$1 == "fpr" { print $10; exit }'
+}
+
+assert_retention_conf() {
+    local helper="$1"
+    local case_dir="$2"
+    local expected_active="$3"
+    local expected_previous="$4"
+    local allowed="$5"
+    local forbidden="$6"
+    local running="${7:-}"
+    local conf="$case_dir/apt/01koma-kernel-retention"
+
+    mkdir -p "$case_dir/builds" "$case_dir/apt"
+    for build in 6.18.64-koma.1 6.18.64-koma.2 6.18.64-koma.3; do
+        mkdir -p "$case_dir/builds/$build"
+    done
+    if [[ -n "$expected_active" ]]; then
+        printf '%s\n' "$expected_active" > "$case_dir/active-build"
+    else
+        rm -f "$case_dir/active-build"
+    fi
+    if [[ -n "$expected_previous" ]]; then
+        printf '%s\n' "$expected_previous" > "$case_dir/previous-build"
+    else
+        rm -f "$case_dir/previous-build"
+    fi
+    KOMA_BUILDS_ROOT="$case_dir/builds" \
+    KOMA_ACTIVE_BUILD_FILE="$case_dir/active-build" \
+    KOMA_PREVIOUS_BUILD_FILE="$case_dir/previous-build" \
+    KOMA_KERNEL_RETENTION_CONF="$conf" \
+    KOMA_KERNEL_RELEASE="$running" \
+        "$helper" >/dev/null
+    [[ -s "$conf" ]] || fail "retention helper did not write $conf"
+    grep -Fq 'APT::NeverAutoRemove {' "$conf" \
+        || fail "retention helper did not emit APT::NeverAutoRemove"
+    if [[ -n "$allowed" ]]; then
+        local build escaped
+        for build in $allowed; do
+            escaped="$(printf '%s' "$build" | sed 's/\./\\./g')"
+            grep -Fq "^koma-kernel-${escaped}\$" "$conf" \
+                || fail "retention conf does not protect $build (anchored/escaped regex)"
+        done
+    fi
+    if [[ -n "$forbidden" ]]; then
+        local build
+        for build in $forbidden; do
+            if grep -Fq "$build" "$conf"; then
+                fail "retention conf unexpectedly protects $build"
+            fi
+        done
+    fi
+}
+
+test_retention_helper() {
+    local helper="$1"
+    local base="$TMP_DIR/retention-helper"
+    local scenario="$base/scenario"
+
+    rm -rf "$base"
+    mkdir -p "$base"
+
+    # Consistent state: retain active + previous only.
+    scenario="$base/consistent"
+    assert_retention_conf "$helper" "$scenario" \
+        6.18.64-koma.2 6.18.64-koma.1 \
+        "6.18.64-koma.1 6.18.64-koma.2" "6.18.64-koma.3" \
+        6.18.64-koma.99
+
+    # Running kernel is retained only when its build exists in the registry.
+    scenario="$base/running-present"
+    assert_retention_conf "$helper" "$scenario" \
+        6.18.64-koma.2 6.18.64-koma.1 \
+        "6.18.64-koma.1 6.18.64-koma.2 6.18.64-koma.3" "" \
+        6.18.64-koma.3
+
+    # Missing active state fails safe and protects every installed build.
+    scenario="$base/missing-active"
+    assert_retention_conf "$helper" "$scenario" \
+        "" "" \
+        "6.18.64-koma.1 6.18.64-koma.2 6.18.64-koma.3" ""
+
+    # Stale previous reference fails safe and protects every installed build.
+    scenario="$base/stale-previous"
+    assert_retention_conf "$helper" "$scenario" \
+        6.18.64-koma.2 6.18.64-koma.99 \
+        "6.18.64-koma.1 6.18.64-koma.2 6.18.64-koma.3" ""
+    pass "retention helper state/fail-safe/regex contract"
+}
+
+test_kernel_maintainer_state() {
+    local control_dir="$1"
+    local base="$TMP_DIR/kernel-state"
+    local postinst postrm helper_dir boot_root
+
+    rm -rf "$base"
+    helper_dir="$base/linux/resources/bin"
+    mkdir -p "$helper_dir" "$base/linux"/boot/kernel "$base/system/data/koma/builds"
+    cat > "$helper_dir/koma-kernel-retention" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+    chmod 0755 "$helper_dir/koma-kernel-retention"
+
+    postinst="$(sed \
+        -e "s|/linux/|$base/linux/|g" \
+        -e "s|/system/|$base/system/|g" \
+        "$control_dir/postinst")"
+    postrm="$(sed \
+        -e "s|/linux/|$base/linux/|g" \
+        -e "s|/system/|$base/system/|g" \
+        "$control_dir/postrm")"
+    boot_root="$base/linux/boot/kernel"
+
+    make_script() {
+        local build="$1"
+        local template="$2"
+        printf '%s\n' "$template" |
+            sed "s|^BUILD_ID='.*'|BUILD_ID='$build'|"
+    }
+
+    mkdir -p "$boot_root/6.18.64-koma.1" "$boot_root/6.18.64-koma.2"
+    for build in 6.18.64-koma.1 6.18.64-koma.2; do
+        for asset in initramfs.cpio.zst vmlinuz manifest.json manifest.json.sig signing_key.x509; do
+            printf 'x\n' > "$boot_root/$build/$asset"
+        done
+    done
+    mkdir -p "$base/linux/resources/lib/modules/6.18.64-koma.1" \
+        "$base/linux/resources/lib/modules/6.18.64-koma.2"
+    mkdir -p "$base/linux/resources/bin"
+    cat > "$base/linux/resources/bin/koma-grub-menu" <<'EOF'
+#!/bin/sh
+exit 0
+EOF
+    chmod 0755 "$base/linux/resources/bin/koma-grub-menu"
+
+    KOMA_SKIP_GRUB_UPDATE=1
+    export KOMA_SKIP_GRUB_UPDATE
+
+    make_script 6.18.64-koma.1 "$postinst" > "$base/p1.sh"
+    make_script 6.18.64-koma.2 "$postinst" > "$base/p2.sh"
+    make_script 6.18.64-koma.1 "$postrm" > "$base/r1.sh"
+    make_script 6.18.64-koma.2 "$postrm" > "$base/r2.sh"
+
+    sh "$base/p1.sh" configure
+    [[ "$(sed -n '1p' "$base/system/data/koma/active-build")" == "6.18.64-koma.1" ]] \
+        || fail "kernel postinst did not write active-build"
+    [[ ! -e "$base/system/data/koma/previous-build" ]] \
+        || fail "first kernel postinst unexpectedly wrote previous-build"
+
+    sh "$base/p2.sh" configure
+    [[ "$(sed -n '1p' "$base/system/data/koma/active-build")" == "6.18.64-koma.2" ]] \
+        || fail "second kernel postinst did not update active-build"
+    [[ "$(sed -n '1p' "$base/system/data/koma/previous-build")" == "6.18.64-koma.1" ]] \
+        || fail "second kernel postinst did not rotate previous-build"
+
+    # Reinstalling the same active build must not rotate/duplicate previous-build.
+    sh "$base/p2.sh" configure
+    [[ "$(sed -n '1p' "$base/system/data/koma/active-build")" == "6.18.64-koma.2" ]] \
+        || fail "reinstalling active kernel changed active-build"
+    [[ "$(sed -n '1p' "$base/system/data/koma/previous-build")" == "6.18.64-koma.1" ]] \
+        || fail "reinstalling active kernel rotated previous-build"
+    [[ "$(grep -Fc '6.18.64-koma.1' "$base/system/data/koma/previous-build")" == "1" ]] \
+        || fail "previous-build contains duplicate entries"
+
+    # Removing the previous build discards the reference but keeps active.
+    sh "$base/r1.sh" remove
+    [[ "$(sed -n '1p' "$base/system/data/koma/active-build")" == "6.18.64-koma.2" ]] \
+        || fail "removing previous kernel changed active-build"
+    [[ ! -e "$base/system/data/koma/previous-build" ]] \
+        || fail "removing previous kernel left a stale previous-build"
+
+    # Removing the active build recalculates state from the remaining build.
+    mkdir -p "$base/system/data/koma/builds/6.18.64-koma.1"
+    printf '6.18.64-koma.2\n' > "$base/system/data/koma/active-build"
+    printf '6.18.64-koma.1\n' > "$base/system/data/koma/previous-build"
+    sh "$base/r2.sh" remove
+    [[ "$(sed -n '1p' "$base/system/data/koma/active-build")" == "6.18.64-koma.1" ]] \
+        || fail "removing active kernel did not promote previous-build"
+    [[ ! -e "$base/system/data/koma/previous-build" ]] \
+        || fail "removing active kernel left a stale previous-build"
+    pass "kernel postinst/postrm active/previous rotation and recalculation"
+}
+
+validate_base_profile() {
+    local deb="$1"
+    local expected_profile="$2"
+    local expected_url="$3"
+    local expected_fingerprint="${4:-}"
+    local name="$5"
+    local payload="$TMP_DIR/profile-$name"
+    local sources="$payload/etc/apt/sources.list.d/koma.sources"
+    local keyring="$payload/linux/resources/share/keyrings/koma-archive-keyring.gpg"
+
+    rm -rf "$payload"
+    dpkg-deb -x "$deb" "$payload"
+    [[ -s "$sources" ]] || fail "$name: koma.sources is missing"
+    [[ -s "$keyring" ]] || fail "$name: $keyring is missing"
+    if [[ -e "$payload/etc/apt/keyrings/koma.gpg" ]]; then
+        fail "$name: legacy /etc/apt/keyrings/koma.gpg must not be present"
+    fi
+    grep -Fxq 'Signed-By: /usr/share/keyrings/koma-archive-keyring.gpg' "$sources" \
+        || fail "$name: Signed-By does not use /usr/share/keyrings/koma-archive-keyring.gpg"
+    if [[ "$expected_profile" == "local" ]]; then
+        grep -Fxq 'URIs: file:///system/data/koma/repo' "$sources" \
+            || fail "$name: local profile must point to file:///system/data/koma/repo"
+        if grep -Fq 'https://' "$sources"; then
+            fail "$name: local profile must not reference HTTPS"
+        fi
+    else
+        grep -Fxq "URIs: $expected_url" "$sources" \
+            || fail "$name: release profile must point to $expected_url"
+        if grep -Fq 'file://' "$sources" || ! grep -Eq '^URIs: https://' "$sources"; then
+            fail "$name: release profile must use an HTTPS URI"
+        fi
+    fi
+    if [[ -n "$expected_fingerprint" ]]; then
+        local got_fingerprint
+        got_fingerprint="$(key_fingerprint "$keyring")"
+        [[ "$got_fingerprint" == "$expected_fingerprint" ]] \
+            || fail "$name: keyring fingerprint $got_fingerprint != $expected_fingerprint"
+    fi
+    if [[ -x "$payload/linux/resources/bin/koma-kernel-retention" ]]; then
+        :
+    else
+        fail "$name: koma-kernel-retention helper is missing or not executable"
+    fi
+}
+
+test_profile_fixtures() {
+    local local_dir="$TMP_DIR/fixture-local"
+    local release_dir="$TMP_DIR/fixture-release"
+    local fixture_gnupg="$TMP_DIR/fixture-gnupg"
+    local fixture_key="$TMP_DIR/fixture-release.gpg"
+    local fixture_fpr release_url local_deb release_deb
+    local local_fpr
+
+    rm -rf "$local_dir" "$release_dir" "$fixture_gnupg"
+    mkdir -p "$local_dir" "$release_dir" "$fixture_gnupg"
+    chmod 0700 "$fixture_gnupg"
+
+    gpg --batch --quiet --homedir "$fixture_gnupg" \
+        --pinentry-mode loopback --passphrase '' \
+        --quick-generate-key "Koma OS Release Fixture <release-fixture@koma.local>" \
+        rsa2048 sign 0
+    fixture_fpr="$(
+        gpg --batch --with-colons --homedir "$fixture_gnupg" --list-keys |
+            awk -F: '$1 == "fpr" { print $10; exit }'
+    )"
+    [[ -n "$fixture_fpr" ]] || fail "could not generate release fixture key"
+    gpg --batch --yes --homedir "$fixture_gnupg" --export "$fixture_fpr" > "$fixture_key"
+    [[ -s "$fixture_key" ]] || fail "could not export release fixture public key"
+
+    local_deb="$(
+        KOMA_DEB_OUT="$local_dir" \
+        KOMA_DEB_SKIP_BUILD=1 \
+        KOMA_REPO_PROFILE=local \
+            "$ROOT/scripts/build-debs.sh" koma-base |
+            sed -n 's/^\[PASS\] deb //p' | tail -n 1
+    )"
+    [[ -s "$local_deb" ]] || fail "local profile fixture koma-base was not built"
+    local_fpr="$(key_fingerprint "$ROOT/build/cache/keys/koma-apt-test.gpg")"
+    validate_base_profile "$local_deb" local "" "$local_fpr" "local-fixture"
+
+    release_url="https://packages.example.test/koma/"
+    release_deb="$(
+        KOMA_DEB_OUT="$release_dir" \
+        KOMA_DEB_SKIP_BUILD=1 \
+        KOMA_REPO_PROFILE=release \
+        KOMA_REPO_URL="$release_url" \
+        KOMA_APT_GNUPGHOME="$fixture_gnupg" \
+        KOMA_APT_KEY_CACHE="$TMP_DIR/fixture-keys" \
+        KOMA_APT_KEY_FINGERPRINT_FILE="$TMP_DIR/fixture-keys/release.fingerprint" \
+        KOMA_APT_RELEASE_PUBLIC_KEY="$fixture_key" \
+        KOMA_APT_PUBLIC_KEY="$fixture_key" \
+        KOMA_GPG_FINGERPRINT="$fixture_fpr" \
+            "$ROOT/scripts/build-debs.sh" koma-base |
+            sed -n 's/^\[PASS\] deb //p' | tail -n 1
+    )"
+    [[ -s "$release_deb" ]] || fail "release profile fixture koma-base was not built"
+    validate_base_profile "$release_deb" release "$release_url" "$fixture_fpr" "release-fixture"
+
+    if KOMA_DEB_OUT="$release_dir" \
+        KOMA_DEB_SKIP_BUILD=1 \
+        KOMA_REPO_PROFILE=release \
+        KOMA_REPO_URL="file:///tmp/not-https" \
+        KOMA_APT_GNUPGHOME="$fixture_gnupg" \
+        KOMA_APT_KEY_CACHE="$TMP_DIR/fixture-keys-bad" \
+        KOMA_APT_RELEASE_PUBLIC_KEY="$fixture_key" \
+        KOMA_APT_PUBLIC_KEY="$fixture_key" \
+        KOMA_GPG_FINGERPRINT="$fixture_fpr" \
+        "$ROOT/scripts/build-debs.sh" koma-base >/dev/null 2>&1; then
+        fail "release profile accepted a non-HTTPS repository URL"
+    fi
+
+    pass "koma-base profile fixtures (local test key / release HTTPS fixture key)"
 }
 
 if [[ ! -d "$DEB_DIR" ]]; then
@@ -171,14 +475,15 @@ for base_deb in "${BASE_MATCHING[@]}"; do
     for path in \
         /etc/os-release \
         /etc/issue \
-        /etc/apt/keyrings/koma.gpg \
         /etc/apt/preferences.d/koma-pins \
         /etc/apt/sources.list.d/debian.sources \
         /etc/apt/sources.list.d/koma.sources \
         /etc/koma/logs.toml \
         /etc/sudoers.d/koma \
         /linux/resources/bin/koma-grub-menu \
-        /linux/resources/lib/koma/grub-menu.sh; do
+        /linux/resources/bin/koma-kernel-retention \
+        /linux/resources/lib/koma/grub-menu.sh \
+        /linux/resources/share/keyrings/koma-archive-keyring.gpg; do
         require_path "$base_deb" "$path" "base"
     done
 
@@ -219,14 +524,35 @@ for base_deb in "${BASE_MATCHING[@]}"; do
     grep -Fq 'Types: deb' "$koma_sources" \
         || fail "$package: koma.sources is not deb822"
     if grep -Fq 'Enabled: no' "$koma_sources"; then
-        fail "$package: koma.sources must be enabled in 2C"
+        fail "$package: koma.sources must be enabled"
     fi
-    grep -Fq 'Signed-By: /etc/apt/keyrings/koma.gpg' "$koma_sources" \
-        || fail "$package: koma.sources does not use the embedded keyring"
-    grep -Fq 'file:///system/data/koma/repo' "$koma_sources" \
-        || fail "$package: koma.sources does not point to the local 2C repository"
-    [[ -s "$payload/etc/apt/keyrings/koma.gpg" ]] \
-        || fail "$package: embedded APT public key is empty"
+    grep -Fxq 'Signed-By: /usr/share/keyrings/koma-archive-keyring.gpg' "$koma_sources" \
+        || fail "$package: koma.sources does not use the canonical archive keyring"
+    if grep -Fxq 'URIs: file:///system/data/koma/repo' "$koma_sources"; then
+        base_profile=local
+        expected_base_url=""
+    elif grep -Eq '^URIs: https://' "$koma_sources"; then
+        base_profile=release
+        expected_base_url="${KOMA_REPO_URL:-https://komalinux.github.io/komalinux/}"
+        expected_base_url="${expected_base_url%/}/"
+        if grep -Fq 'file://' "$koma_sources"; then
+            fail "$package: release koma.sources must not contain a file:// URI"
+        fi
+    else
+        fail "$package: koma.sources has an unexpected URIs field"
+    fi
+    if [[ "$PROFILE_REQUEST" != "auto" && "$PROFILE_REQUEST" != "$base_profile" ]]; then
+        fail "$package: expected KOMA_REPO_PROFILE=$PROFILE_REQUEST but payload is $base_profile"
+    fi
+    if [[ "$base_profile" == "release" ]]; then
+        grep -Fxq "URIs: $expected_base_url" "$koma_sources" \
+            || fail "$package: release koma.sources does not point to $expected_base_url"
+    fi
+    [[ -s "$payload/linux/resources/share/keyrings/koma-archive-keyring.gpg" ]] \
+        || fail "$package: embedded APT archive keyring is empty"
+    if [[ -e "$payload/etc/apt/keyrings/koma.gpg" ]]; then
+        fail "$package: legacy /etc/apt/keyrings/koma.gpg must not be present"
+    fi
     [[ -s "$payload/etc/koma/logs.toml" ]] \
         || fail "$package: /etc/koma/logs.toml is missing or empty"
     [[ -s "$payload/etc/sudoers.d/koma" ]] \
@@ -240,6 +566,8 @@ for base_deb in "${BASE_MATCHING[@]}"; do
         || fail "$package: koma-grub-menu is not executable"
     [[ -r "$payload/linux/resources/lib/koma/grub-menu.sh" ]] \
         || fail "$package: grub-menu renderer library is missing"
+    [[ -x "$payload/linux/resources/bin/koma-kernel-retention" ]] \
+        || fail "$package: koma-kernel-retention is not executable"
 
     control_dir="$(check_scripts "$base_deb" "base-scripts")"
     grep -Fq 'dpkg-divert' "$control_dir/preinst" \
@@ -252,12 +580,16 @@ for base_deb in "${BASE_MATCHING[@]}"; do
         || fail "$package: postrm does not limit restoration to remove/purge"
     grep -Fq -- '--remove' "$control_dir/postrm" \
         || fail "$package: postrm does not remove the diversion"
+    [[ -f "$control_dir/postinst" ]] \
+        || fail "$package: postinst is missing"
+    grep -Fq 'koma-kernel-retention' "$control_dir/postinst" \
+        || fail "$package: postinst does not invoke the kernel retention helper"
 
     registry="$TMP_DIR/registry-base"
     rm -rf "$registry"
     mkdir -p "$registry/6.18.64-koma.1"
     : > "$registry/6.18.64-koma.1/vmlinuz"
-    : > "$registry/6.18.64-koma.1/initramfs.cpio"
+    : > "$registry/6.18.64-koma.1/initramfs.cpio.zst"
 
     KOMA_GRUB_MENU_LIB="$payload/linux/resources/lib/koma/grub-menu.sh" \
         KOMA_BUILDS_ROOT="$registry" \
@@ -268,8 +600,11 @@ for base_deb in "${BASE_MATCHING[@]}"; do
         || fail "$package: koma-grub-menu did not render the installed build"
     grep -Fq 'linux /system/data/koma/builds/6.18.64-koma.1/vmlinuz' "$TMP_DIR/grub.cfg" \
         || fail "$package: koma-grub-menu did not use the /system/data registry"
+    grep -Fq 'initrd /system/data/koma/builds/6.18.64-koma.1/initramfs.cpio.zst' "$TMP_DIR/grub.cfg" \
+        || fail "$package: koma-grub-menu did not reference the compressed initramfs"
 
-    pass "$package identity/policy contract ($version, $human_version)"
+    test_retention_helper "$payload/linux/resources/bin/koma-kernel-retention"
+    pass "$package identity/policy contract ($base_profile, $version, $human_version)"
 done
 
 # Versioned kernel packages: immutable payload under /linux only.
@@ -291,7 +626,6 @@ for kernel_deb in "${KERNEL_DEBS[@]}"; do
 
     for path in \
         "/linux/boot/kernel/$build_id/vmlinuz" \
-        "/linux/boot/kernel/$build_id/initramfs.cpio" \
         "/linux/boot/kernel/$build_id/initramfs.cpio.zst" \
         "/linux/boot/kernel/$build_id/signing_key.x509" \
         "/linux/boot/kernel/$build_id/manifest.json" \
@@ -299,6 +633,9 @@ for kernel_deb in "${KERNEL_DEBS[@]}"; do
         "/linux/resources/lib/modules/$build_id/modules.dep"; do
         require_path "$kernel_deb" "$path" "kernel-$build_id"
     done
+    if grep -Fxq "./linux/boot/kernel/$build_id/initramfs.cpio" "$(contents_file "$kernel_deb" "kernel-$build_id")"; then
+        fail "$package: package must not contain raw initramfs.cpio"
+    fi
 
     if grep -Fxq './linux/resources/bin/koma-grub-menu' "$(contents_file "$kernel_deb" "kernel-$build_id")"; then
         fail "$package: helper must live in koma-base, not in the versioned kernel"
@@ -311,10 +648,30 @@ for kernel_deb in "${KERNEL_DEBS[@]}"; do
         || fail "$package: postinst does not create the /system/data registry"
     grep -Fq '/system/data/koma/builds' "$control_dir/postinst" \
         || fail "$package: postinst does not publish state under /system/data/koma/builds"
+    grep -Fq 'initramfs.cpio.zst' "$control_dir/postinst" \
+        || fail "$package: postinst does not publish the compressed initramfs symlink"
+    grep -Fq 'koma-kernel-retention' "$control_dir/postinst" \
+        || fail "$package: postinst does not invoke the kernel retention helper"
+    grep -Fq 'previous-build' "$control_dir/postinst" \
+        || fail "$package: postinst does not maintain previous-build"
+    grep -Fq 'koma-kernel-retention' "$control_dir/postrm" \
+        || fail "$package: postrm does not invoke the kernel retention helper"
+    grep -Fq 'previous-build' "$control_dir/postrm" \
+        || fail "$package: postrm does not recalculate previous-build"
     grep -Eq 'remove|purge' "$control_dir/postrm" \
         || fail "$package: postrm does not limit cleanup to remove/purge"
+    if [[ -e "$control_dir/prerm" ]]; then
+        fail "$package: kernel package must not ship a prerm blocker"
+    fi
     pass "$package payload under /linux/boot/kernel/$build_id and modules/$build_id"
 done
+
+first_kernel_deb="${KERNEL_DEBS[0]}"
+first_kernel_control="$TMP_DIR/control-kernel-state"
+rm -rf "$first_kernel_control"
+mkdir -p "$first_kernel_control"
+dpkg-deb --control "$first_kernel_deb" "$first_kernel_control" >/dev/null
+test_kernel_maintainer_state "$first_kernel_control"
 
 # Metapackage: must depend on a versioned kernel package present in the set.
 for meta_deb in "${META_DEBS[@]}"; do
@@ -343,5 +700,40 @@ for meta_deb in "${META_DEBS[@]}"; do
         || fail "koma-kernel: dependency $dep_package (= $version) is not in $DEB_DIR"
     pass "koma-kernel metapackage $version depends on $depends"
 done
+
+test_release_tag_convention() {
+    local saved_version="$KOMA_VERSION"
+    local saved_stage="$KOMA_STAGE"
+    # shellcheck source=../../scripts/lib/release-tag.sh
+    source "$ROOT/scripts/lib/release-tag.sh"
+
+    KOMA_VERSION=0.2
+    KOMA_STAGE=alpha
+    koma_release_tag_validate v0.2-alpha-20261218 \
+        || fail "valid alpha release tag was rejected"
+    koma_release_tag_validate v0.2-alpha-20261218-v2 \
+        || fail "valid alpha collision tag was rejected"
+    if koma_release_tag_validate v6.18.64-koma.2; then
+        fail "kernel Build ID was accepted as a distribution release tag"
+    fi
+    [[ "$(koma_release_tag_from_name koma-0.2-alpha-20261218)" == "v0.2-alpha-20261218" ]] \
+        || fail "release-name to tag conversion failed"
+    [[ "$(koma_release_name_from_tag v0.2-alpha-20261218)" == "koma-0.2-alpha-20261218" ]] \
+        || fail "tag to release-name conversion failed"
+
+    KOMA_STAGE=release
+    koma_release_tag_validate v0.2 || fail "valid release-stage tag was rejected"
+    if koma_release_tag_validate v0.2-alpha-20261218; then
+        fail "alpha tag was accepted for release stage"
+    fi
+
+    KOMA_VERSION="$saved_version"
+    KOMA_STAGE="$saved_stage"
+    pass "release tag convention (distribution tag vs kernel Build ID)"
+}
+
+test_release_tag_convention
+
+test_profile_fixtures
 
 pass "package validation completed ($((${#DEBS[@]})) packages)"
