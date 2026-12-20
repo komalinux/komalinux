@@ -1,8 +1,8 @@
 # Koma OS — Arquitetura Técnica
 
-> **Fase:** 1 concluída; Fase 2 concluída (2A, 2B, 2C e 2D implementadas; a
-> publicação inicial no GitHub depende da configuração de Pages, Environment e
-> Secrets).
+> **Fase:** Fases 1 e 2 concluídas (2A, 2B, 2C e 2D implementadas, com o
+> repositório APT publicado no GitHub Pages); Fase 3 (`0.3-alpha`) em
+> andamento.
 >
 > **Escopo:** descrever o que já está implementado no `komalinux` nesta fase, as
 > regras que os próximos trabalhos devem respeitar e o modelo alvo de
@@ -140,8 +140,8 @@ O `komad` cria apenas o que é estritamente de runtime em `/system/config`
 
 ### 3.1. Kernel
 
-O kernel padrão é `6.18.64` com `LOCALVERSION=-koma.<N>`, resultando no Build ID
-`6.18.64-koma.<N>`. O contador `<N>` é por versão de kernel, guardado em
+O kernel padrão é `6.18.69` com `LOCALVERSION=-koma.<N>`, resultando no Build ID
+`6.18.69-koma.<N>`. O contador `<N>` é por versão de kernel, guardado em
 `build/cache/build-counters/<KERNEL_VERSION>`: uma versão nova começa em
 `koma.1` e uma versão existente continua a própria sequência (com o maior build
 já presente em `build/output/<versão>-koma.<N>` como piso). O fragmento de
@@ -320,8 +320,8 @@ A resposta contém:
   "ok": true,
   "message": "status",
   "status": {
-    "build_id": "6.18.64-koma.1",
-    "installed_builds": ["6.18.64-koma.1"],
+    "build_id": "6.18.69-koma.1",
+    "installed_builds": ["6.18.69-koma.1"],
     "modules": ["..."]
   }
 }
@@ -564,7 +564,7 @@ por `make test-packages`, pelo E2E local e pelo E2E remoto opt-in. A seção
 Pacote Debian (`Architecture: all`) que mantém a identidade, as políticas, a
 chave do repositório e o helper compartilhado do Koma:
 
-- `/etc/os-release` e `/etc/issue` com a versão humana `0.2-alpha` (derivada de
+- `/etc/os-release` e `/etc/issue` com a versão humana `0.3-alpha` (derivada de
   `KOMA_VERSION` e `KOMA_STAGE`);
 - chave pública do repositório em
   `/linux/resources/share/keyrings/koma-archive-keyring.gpg` (visível como
@@ -589,9 +589,9 @@ chave do repositório e o helper compartilhado do Koma:
   de arquivo.
 
 O campo `Version:` do `DEBIAN/control` usa a forma Debian
-`0.2~alpha-1` (com `~` para ordenação correta no `apt`) apenas para a
+`0.3~alpha-1` (com `~` para ordenação correta no `apt`) apenas para a
 comparação de versões; nomes de release, `/etc/os-release`, `/etc/issue` e
-mensagens para humanos continuam usando `0.2-alpha`.
+mensagens para humanos continuam usando `0.3-alpha`.
 
 As fontes APT usam o formato deb822 em `/etc/apt/sources.list.d/`:
 `debian.sources` para `DEBIAN_SUITE` e `koma.sources` para o repositório Koma.
@@ -606,8 +606,8 @@ Cada build vira um pacote versionado no estilo Debian/Ubuntu, com o Build ID
 completo no nome e na versão:
 
 ```text
-koma-kernel-6.18.64-koma.15
-koma-kernel-6.18.64-koma.16
+koma-kernel-6.18.69-koma.1
+koma-kernel-6.18.69-koma.2
 koma-kernel                 # metapacote que depende da versão mais recente
 ```
 
@@ -699,7 +699,7 @@ Componentes implementados:
   continua gerando/reutilizando a chave de teste em `build/cache`;
 - **kernel e Release:** a compilação continua local (`make build` +
   `make kernel-deb`). A tag do Release é a release da distribuição com prefixo
-  `v` (`koma-0.2-alpha-20261218` -> `v0.2-alpha-20261218`, colisão `-v2`), não
+  `v` (`koma-0.3-alpha-20261220` -> `v0.3-alpha-20261220`, colisão `-v2`), não
   o Build ID do kernel; não há tag por build de kernel.
   `scripts/upload-kernel-release.sh` cria/atualiza um Release em rascunho via
   `gh` (verificando `gh auth status`, `--target` no commit atual, falha se a
@@ -745,13 +745,13 @@ Componentes implementados:
   `apt upgrade`, kernel ativo preservado, builds antigas no GRUB e boot após o
   upgrade.
 
-Configuração inicial no GitHub (detalhada no [README](../README.md)): Pages
-com Source=GitHub Actions; branch `release/apt` protegida com PR vindo da
-`main` e sem push direto; environment `production` protegido com segredo
-`KOMA_GPG_PRIVATE_KEY` (e `KOMA_GPG_PASSPHRASE` opcional); branch
-`release/apt` permitida no environment `github-pages`; chave pública em
-`config/koma-archive-keyring.gpg`; workflow presente na branch padrão e na
-`release/apt`.
+Configuração do GitHub (detalhada no [README](../README.md), já aplicada para
+a publicação atual): Pages com Source=GitHub Actions; branch `release/apt`
+protegida com PR vindo da `main` e sem push direto; environment `production`
+protegido com segredo `KOMA_GPG_PRIVATE_KEY` (e `KOMA_GPG_PASSPHRASE`
+opcional); branch `release/apt` permitida no environment `github-pages`; chave
+pública em `config/koma-archive-keyring.gpg`; workflow presente na branch padrão
+e na `release/apt`.
 
 ### 10.5. Ordem recomendada
 
@@ -763,7 +763,7 @@ com Source=GitHub Actions; branch `release/apt` protegida com PR vindo da
 4. Publicar o repositório remoto (2D): perfis local/release, chave oficial em
    Secrets, Pages via Actions artifact, curadoria, retenção do kernel,
    E2E remoto e publicação de imagens via GitHub Releases (implementado em
-   §10.4; configuração inicial do GitHub pendente).
+   §10.4 e publicado no GitHub Pages).
 5. Externalizar as definições de serviço do `komad`.
 6. Refinar o `komasys` (`status/start/stop/restart/logs`).
 7. Construir ISO live, instalador e camadas superiores.
@@ -798,9 +798,8 @@ com Source=GitHub Actions; branch `release/apt` protegida com PR vindo da
   `initramfs.cpio.zst`); os limites do Pages (100 MB por arquivo e 1 GiB por
   site) e o limite soft de 100 GB/mês de banda exigem monitoramento e fallback
   documentado para repo *flat*/CDN/VPS. Domínio próprio e repositório separado
-  `koma-packages` ficam adiados para depois da primeira ISO. A primeira
-  publicação depende de configurar Pages, Environment `production` e Secrets no
-  GitHub; o E2E remoto é opt-in.
+  `koma-packages` ficam adiados para depois da primeira ISO. A publicação no
+  Pages já está configurada; o E2E remoto é opt-in.
 - As definições de serviço estão no Rust, não em arquivos.
 - O `komasys` é somente leitura (`status`, `builds`).
 - A conta `koma`/senha `koma` é provisória e criada na construção do rootfs.

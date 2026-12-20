@@ -36,11 +36,11 @@ Cada Release do GitHub tem uma tag Git que representa a **release da
 distribuição** (não o Build ID do kernel):
 
 - a tag é o nome-base de `scripts/lib/release-name.sh` com o prefixo `koma-`
-  substituído por `v`: `koma-0.2-alpha-20261218` → `v0.2-alpha-20261218`;
+  substituído por `v`: `koma-0.3-alpha-20261220` → `v0.3-alpha-20261220`;
 - em colisão no mesmo dia, o sufixo `-vN` acompanha a release:
-  `v0.2-alpha-20261218-v2`, `v0.2-alpha-20261218-v3`, ...;
-- com `KOMA_STAGE=release`, `koma-0.2` → `v0.2`;
-- a tag **não** é o Build ID do kernel: `6.18.64-koma.<N>` é apenas a versão
+  `v0.3-alpha-20261220-v2`, `v0.3-alpha-20261220-v3`, ...;
+- com `KOMA_STAGE=release`, `koma-0.3` → `v0.3`;
+- a tag **não** é o Build ID do kernel: `6.18.69-koma.<N>` é apenas a versão
   do pacote `koma-kernel-<build-id>`. Não são criadas tags por build de kernel
   (`koma.2`, `koma.3`, ...); kernels antigos ficam arquivados como assets das
   Releases antigas, nunca no `pool/` do Pages.
@@ -51,8 +51,8 @@ Relação tag → assets de um Release:
   `koma-kernel_<build-id>-1_all.deb` correspondente (exatamente um pacote
   versionado por Release; o metapacote deve depender exatamente dele);
 - opcionalmente a imagem `.img` com o mesmo nome da release derivado da tag:
-  tag `v0.2-alpha-20261218` → `koma-0.2-alpha-20261218.img` (e
-  `v0.2-alpha-20261218-v2` → `koma-0.2-alpha-20261218-v2.img`);
+  tag `v0.3-alpha-20261220` → `koma-0.3-alpha-20261220.img` (e
+  `v0.3-alpha-20261220-v2` → `koma-0.3-alpha-20261220-v2.img`);
 - o workflow de publicação roda em `push` na branch `release/apt` (merge do
   PR vindo da `main`) ou em `workflow_dispatch` manual; ele seleciona a Release
   publicada mais recente que tenha os dois assets do kernel, compila os pacotes
@@ -62,11 +62,11 @@ Relação tag → assets de um Release:
 Exemplo com o helper `gh` local:
 
 ```bash
-BASE=$(./scripts/lib/release-name.sh)   # koma-0.2-alpha-20261218
-TAG="v${BASE#koma-}"                    # v0.2-alpha-20261218
+BASE=$(./scripts/lib/release-name.sh)   # koma-0.3-alpha-20261220
+TAG="v${BASE#koma-}"                    # v0.3-alpha-20261220
 ./scripts/upload-kernel-release.sh --tag "$TAG" \
-  --build-id 6.18.64-koma.2 \
-  --image "build/output/6.18.64-koma.2/${BASE}.img"
+  --build-id 6.18.69-koma.1 \
+  --image "build/output/6.18.69-koma.1/${BASE}.img"
 # Revisar e publicar o draft (ou acrescentar --publish).
 # Em colisão no mesmo dia: --tag "${TAG}-v2" e imagem "...-v2.img".
 ```
@@ -107,7 +107,7 @@ Source=GitHub Actions, branch `release/apt` protegida e permitida no environment
   * [x] **2B:** `koma-base` (os-release/issue, fontes deb822, pinos `-1`, helper `koma-grub-menu` e `dpkg-divert` idempotente sobre `base-files`) e `koma-kernel-6.18.64-koma.<N>` (payload em `/linux/boot/kernel/<build-id>/` com apenas `initramfs.cpio.zst` comprimido com `zstd -19`, módulos em `/linux/resources/lib/modules/<build-id>/`, registro por symlinks em `/system/data/koma/builds/`) + metapacote `koma-kernel`, validados com `dpkg-deb -I`/`-e` por `make test-packages`.
   * [x] **2C:** repositório APT local assinado (`make repo`), rootfs Debian via `mmdebstrap`/`apt` (`make rootfs`) e imagem `koma-0.2-alpha-20261213.img` montada via `apt`/`dpkg`, com `KOMA_VERSION=0.2`.
   * [x] **2C:** `apt install`, `apt remove`, `apt upgrade` e `dpkg --verify` preservando os symlinks da raiz e sem puxar `systemd` (`test-qemu-apt.sh`).
-  * [x] **2D:** repositório APT remoto assinado em HTTPS e `apt update`/`apt upgrade` reais em QEMU com rede (implementado; primeira publicação depende da configuração do GitHub).
+  * [x] **2D:** repositório APT remoto assinado em HTTPS e `apt update`/`apt upgrade` reais em QEMU com rede (implementado e publicado no GitHub Pages).
     * [x] um único repositório Git (`komalinux`); Pages via GitHub Actions artifact (`upload-pages-artifact` + `deploy-pages`), sem branch `gh-pages`; URL inicial `https://komalinux.github.io/komalinux/`;
     * [x] perfis `KOMA_REPO_PROFILE=local|release` no `koma-base`, com a mesma chave em `/usr/share/keyrings/koma-archive-keyring.gpg` (pacote em `/linux/resources/share/keyrings/koma-archive-keyring.gpg`); `local` usa chave de teste + `file:///system/data/koma/repo`, `release` usa chave oficial + HTTPS;
     * [x] chave de assinatura dedicada: pública versionada/exportada no CI, privada somente em GitHub Secrets/Environment `production` protegido, nunca no Git;
@@ -121,7 +121,8 @@ Source=GitHub Actions, branch `release/apt` protegida e permitida no environment
   * [x] Kernel ativo nunca removido por atualização; builds antigas seguem selecionáveis no GRUB (retenção e E2E local/remoto opt-in implementados).
   * [x] E2E verdes, sem reintroduzir `unlock`, `seed-on-missing` ou `System Space`.
 
-### `0.3-alpha` — Serviços Declarativos e Controle do `komad`
+### `0.3-alpha` — Serviços Declarativos e Controle do `komad` (Em andamento)
+* **Kernel atual:** `6.18.69-koma.<N>` (`config/versions.env`).
 * **Objetivo:** Mover a tabela de serviços do Rust do `komad` para arquivos
   versionados e completar o controle de serviços pelo `komasys`, sem
   transformar o `komad` em `systemd`.

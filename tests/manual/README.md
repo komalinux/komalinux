@@ -39,7 +39,7 @@ rootfs Debian (via `mmdebstrap`/`apt`) e a imagem GPT. O primeiro build baixa
 pacotes Debian e demora mais. A saída fica em:
 
 ```text
-build/output/<build-id>/koma-0.2-alpha-YYYYMMDD.img
+build/output/<build-id>/koma-0.3-alpha-YYYYMMDD.img
 build/output/<build-id>/koma-disk.img -> imagem mais recente
 ```
 

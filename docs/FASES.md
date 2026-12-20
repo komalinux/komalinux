@@ -14,7 +14,7 @@
 | Área | Estado | Evidência |
 | --- | --- | --- |
 | Workspace Rust (`komad`, `komasys`, `koma`, `koma-selftest`, `koma-common`) | Concluído | `cargo check/test --workspace` verdes |
-| Kernel próprio e assinatura de módulos | Concluído | `scripts/build-kernel.sh`, `src/kernel/base.config` |
+| Kernel próprio (`6.18.69`) e assinatura de módulos | Concluído | `scripts/build-kernel.sh`, `src/kernel/base.config` |
 | Initramfs e árvore de userland | Concluído | `scripts/build-initramfs.sh` |
 | Imagem GPT + OVMF + GRUB2 | Concluído | `scripts/build-disk-image.sh` |
 | `komad` PID 1, udev, rede, TTYs, logs, socket | Concluído | testes E2E de disco/udev/rede/userland |
@@ -26,9 +26,9 @@
 | Pacotes `.deb` dos binários Rust | Concluído (2A) | `scripts/build-debs.sh`, `make deb` |
 | Pacotes `koma-base` e `koma-kernel` | Concluído (2B) | `scripts/build-debs.sh`, `scripts/build-kernel-deb.sh`, `tests/packages/run.sh` |
 | Imagem montada via `apt`/`dpkg` | Concluída (2C) | `scripts/build-apt-repo.sh`, `scripts/build-rootfs.sh`, `tests/e2e/test-qemu-apt.sh` |
-| Repositório remoto em GitHub Pages (Releases para imagens) | Concluída (2D) | `.github/workflows/release.yml`, `scripts/build-publish-repo.sh`, `scripts/upload-kernel-release.sh` (configuração inicial do GitHub pendente) |
-| Definições de serviço externalizadas | Futura (Fase 3) | hoje no Rust do `komad` |
-| `komasys` com controle de serviços | Futura (Fase 3) | hoje `status`/`builds` |
+| Repositório remoto em GitHub Pages (Releases para imagens) | Concluída (2D) | `.github/workflows/release.yml`, `scripts/build-publish-repo.sh`, `scripts/upload-kernel-release.sh` (publicado no GitHub Pages) |
+| Definições de serviço externalizadas | Próxima (Fase 3 — `0.3-alpha`) | hoje no Rust do `komad` |
+| `komasys` com controle de serviços | Próxima (Fase 3 — `0.3-alpha`) | hoje `status`/`builds` |
 | Usuários, login textual e permissões | Futura (Fase 4) | contas locais e TTYs |
 | ISO live e instalador textual | Futura (Fase 5) | `0.99-beta` |
 | Ambiente gráfico e desktop | Futura (Fase 6) | `27-rc1` → `Koma 27` |
@@ -132,7 +132,7 @@ Os itens de build/QEMU dependem do host ter kernel sources, QEMU, OVMF, GRUB,
 
 # 2. kernel (gera o Build ID; contador por versão em build/cache/build-counters/<KERNEL_VERSION>)
 ./scripts/build-kernel.sh
-BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
+BUILD_ID=6.18.69-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 
 # 3. artefatos
 ./tests/run.sh artifacts "$BUILD_ID"
@@ -328,7 +328,7 @@ make disk BUILD_ID=<build-id>
 make test BUILD_ID=<build-id>
 ```
 
-### 3.4. Fase 2D — Repositório Remoto e Atualização pela Internet (Concluída; publicação inicial depende do GitHub)
+### 3.4. Fase 2D — Repositório Remoto e Atualização pela Internet (Concluída)
 
 O APT trata o campo `Filename` do `Packages` como caminho relativo à raiz do
 repositório, não como URL absoluta. Por isso, o desenho de separar "metadados
@@ -479,13 +479,13 @@ baixando e instalando pacotes reais pela internet, com assinatura válida,
 kernel ativo preservado, builds antigas ainda presentes no GRUB e o sistema
 bootando normalmente após a atualização. O fluxo está implementado e validado
 localmente nos perfis `local`/`release` com fixture de chave e no E2E `apt`
-local; a execução contra o Pages real fica pendente da configuração inicial do
-GitHub e do primeiro Release publicado
-(`KOMA_E2E_REMOTE=1 tests/e2e/test-qemu-apt-remote.sh`).
+local; a primeira publicação no GitHub Pages foi concluída (kernel
+`6.18.64-koma.3`). O E2E remoto contra o Pages real permanece disponível como
+opt-in (`KOMA_E2E_REMOTE=1 tests/e2e/test-qemu-apt-remote.sh`).
 
 ---
 
-## 4. Fase 3 (`0.3-alpha`) — Serviços Declarativos e Controle do `komad`
+## 4. Fase 3 (`0.3-alpha`) — Serviços Declarativos e Controle do `komad` (Próxima)
 
 - Externalizar a tabela de serviços do código Rust para
   `/system/config/koma/services/*.toml` (binário, args, dependências,
@@ -560,7 +560,7 @@ GitHub e do primeiro Release publicado
 
 ### 9.4. Por entrega de sistema
 
-- imagem GPT válida (`koma-0.2-alpha-YYYYMMDD.img`);
+- imagem GPT válida (`koma-0.3-alpha-YYYYMMDD.img`);
 - boot OVMF/GRUB até `komad`, com rootfs montado via `apt`/`dpkg`;
 - E2E de space, disco, estado, udev, userland, rede e apt verdes;
 - `dpkg --verify` sem erros e `systemd` ausente da imagem;

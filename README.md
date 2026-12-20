@@ -4,13 +4,11 @@ Koma OS é uma distribuição Linux com **kernel próprio**, **`komad` como PID 
 e organização canônica em `/linux` (base do sistema), `/system` (configuração,
 estado e dados) e `/home` (usuários).
 
-> **Estágio atual:** `0.2-alpha`. A **Fase 1**, a **Fase 2A** (pacotes `.deb`
-> dos binários Rust), a **Fase 2B** (`koma-base` e `koma-kernel`), a **Fase 2C**
-> (repositório APT local e imagem montada via `apt`/`dpkg`) e a **Fase 2D**
-> (perfis local/release, retenção de kernel, repositório HTTPS no GitHub Pages,
-> workflow de release e helper `gh`) estão implementadas. A primeira
-> publicação ainda depende de configurar Pages, Environment `production` e
-> Secrets no GitHub. Ainda não há instalador, ISO live ou ambiente gráfico.
+> **Estágio atual:** `0.3-alpha` (Fase 3). As **Fases 1 e 2 (2A–2D)** estão
+> implementadas, com o repositório APT publicado no GitHub Pages e o kernel
+> `6.18.69-koma.<N>`. A **Fase 3** (serviços declarativos e controle do
+> `komad`) está em andamento. Ainda não há instalador, ISO live ou ambiente
+> gráfico.
 
 Este repositório (`komalinux`) compila o kernel, monta o userland e a imagem
 GPT, inicia no QEMU e valida o fluxo completo com `komad` como PID 1.
@@ -34,11 +32,11 @@ cd komalinux
 ./scripts/docker-dev.sh build   # kernel + initramfs + imagem GPT; imprime o Build ID
 ```
 
-Use o Build ID impresso pelo build (por exemplo `6.18.64-koma.1`) para preparar,
+Use o Build ID impresso pelo build (por exemplo `6.18.69-koma.1`) para preparar,
 gerar a imagem e rodar os testes E2E:
 
 ```bash
-BUILD_ID=6.18.64-koma.1
+BUILD_ID=6.18.69-koma.1
 ./scripts/docker-dev.sh prepare "$BUILD_ID"
 ./scripts/docker-dev.sh disk "$BUILD_ID"
 ./scripts/docker-dev.sh e2e "$BUILD_ID"
@@ -63,7 +61,7 @@ KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh "$BUILD_ID"
 | Elemento | Implementação |
 | --- | --- |
 | Base | Debian trixie via `mmdebstrap`/`apt`, convertida para `/linux`, `/system` e `/home` |
-| Kernel | `6.18.64-koma.<N>`, módulos `.ko.zst` assinados X.509 |
+| Kernel | `6.18.69-koma.<N>`, módulos `.ko.zst` assinados X.509 |
 | PID 1 | `komad` estático (`musl`) |
 | Serviços | `systemd-udevd`, `dbus`, `iwd`, `NetworkManager`, `tty1`..`tty6` |
 | Logs | `/system/data/logs/<serviço>/current.log`, rotação por tamanho |
@@ -243,13 +241,13 @@ artefato que não sobrescreve builds do mesmo dia.
 
 `make build` imprime o Build ID gerado e já valida os artefatos, prepara o
 initramfs, gera os `.deb`, o repositório, o rootfs e cria a imagem GPT com o
-nome da release (por exemplo `koma-0.2-alpha-YYYYMMDD.img`). Sem `BUILD_ID`,
+nome da release (por exemplo `koma-0.3-alpha-YYYYMMDD.img`). Sem `BUILD_ID`,
 `make test` e `make run` usam a última build completa em `build/output`. Para
 escolher uma build:
 
 ```bash
-make test BUILD_ID=6.18.64-koma.2
-make run BUILD_ID=6.18.64-koma.2
+make test BUILD_ID=6.18.69-koma.1
+make run BUILD_ID=6.18.69-koma.1
 ```
 
 Imagens de teste recebem `koma-tests` quando `KOMA_TEST_IMAGE=1`; os alvos E2E
@@ -274,11 +272,11 @@ patch é automático.
 aceitos são `alpha`, `beta`, `rc1`/`rc2`/... e `release`:
 
 ```bash
-# koma-0.2-alpha-20261210
+# koma-0.3-alpha-20261220
 ./scripts/lib/release-name.sh
-# koma-0.2-alpha-20261210.img, sem sobrescrever builds do dia
+# koma-0.3-alpha-20261220.img, sem sobrescrever builds do dia
 ./scripts/lib/release-name.sh build/output .img
-# koma-0.2 (com KOMA_STAGE=release)
+# koma-0.3 (com KOMA_STAGE=release)
 make release-name
 ```
 
@@ -291,7 +289,7 @@ build sempre aponta para a última imagem gerada; é esse caminho que
 
 `make rebuild` não altera `KOMA_VERSION` nem cria novo Build ID de kernel: ele
 reaproveita o kernel atual, recompila os crates e regenera pacotes, repositório,
-rootfs e imagem com a data do dia (`koma-0.2-alpha-YYYYMMDD.img`, com sufixo
+rootfs e imagem com a data do dia (`koma-0.3-alpha-YYYYMMDD.img`, com sufixo
 `-vN` em caso de colisão). Para um novo Build ID de kernel, use `make build`.
 
 ### Build ID e contador do kernel
@@ -321,9 +319,10 @@ make build   # ou ./scripts/build-kernel.sh
 # imprime [PASS] kernel-builder 6.18.69-koma.1
 ```
 
-No estado atual (`6.18.64` com builds `.1`/`.2`/`.3` em `build/output`), a
-próxima build de `6.18.64` é `6.18.64-koma.4`; builds de outras versões de
-kernel não alteram essa sequência. Para testes isolados,
+No estado atual (`6.18.69` com a build `.1` e `6.18.64` com builds
+`.1`/`.2`/`.3` em `build/output`), a próxima build de `6.18.69` é
+`6.18.69-koma.2`; builds de outras versões de kernel não alteram essa
+sequência. Para testes isolados,
 `scripts/build-kernel.sh` aceita `KOMA_BUILD_CACHE_DIR`,
 `KOMA_BUILD_OUTPUT_DIR` e `KOMA_BUILD_SOURCE_DIR` no lugar de `build/cache`,
 `build/output` e `build/kernel-source`.
@@ -352,9 +351,9 @@ trocado por `v`. Exemplos:
 
 | Release | Tag Git | Assets do Release |
 | --- | --- | --- |
-| `koma-0.2-alpha-20261218` | `v0.2-alpha-20261218` | `koma-kernel-<build-id>_*.deb`, `koma-kernel_<build-id>-1_all.deb`, `koma-0.2-alpha-20261218.img` |
-| `koma-0.2-alpha-20261218-v2` | `v0.2-alpha-20261218-v2` | kernel da build correspondente + `koma-0.2-alpha-20261218-v2.img` |
-| `koma-0.2` (`KOMA_STAGE=release`) | `v0.2` | kernel + `koma-0.2.img` |
+| `koma-0.3-alpha-20261220` | `v0.3-alpha-20261220` | `koma-kernel-<build-id>_*.deb`, `koma-kernel_<build-id>-1_all.deb`, `koma-0.3-alpha-20261220.img` |
+| `koma-0.3-alpha-20261220-v2` | `v0.3-alpha-20261220-v2` | kernel da build correspondente + `koma-0.3-alpha-20261220-v2.img` |
+| `koma-0.3` (`KOMA_STAGE=release`) | `v0.3` | kernel + `koma-0.3.img` |
 
 Não há tag própria por build de kernel (`koma.2`, `koma.3`, ...); kernels
 antigos ficam arquivados como assets das Releases antigas, fora do `pool/` do
@@ -408,8 +407,8 @@ Fluxo local para publicar um Release e o repositório:
 make build                                  # compila o kernel localmente
 make kernel-deb BUILD_ID=<build-id>         # gera o kernel versionado + metapacote
 make deb                                    # Rust + koma-base (perfil local por padrão)
-BASE=$(./scripts/lib/release-name.sh)       # ex.: koma-0.2-alpha-20261218
-TAG="v${BASE#koma-}"                        # ex.: v0.2-alpha-20261218
+BASE=$(./scripts/lib/release-name.sh)       # ex.: koma-0.3-alpha-20261220
+TAG="v${BASE#koma-}"                        # ex.: v0.3-alpha-20261220
 IMAGE="build/output/<build-id>/${BASE}.img"
 ./scripts/upload-kernel-release.sh --tag "$TAG" --build-id <build-id> \
   --image "$IMAGE"
@@ -495,7 +494,7 @@ Nesse caso, os comandos de build podem ser executados diretamente no host:
 ```bash
 ./tests/run.sh static
 ./scripts/build-kernel.sh
-BUILD_ID=6.18.64-koma.1
+BUILD_ID=6.18.69-koma.1
 ./tests/run.sh artifacts "$BUILD_ID"
 ./tests/run.sh prepare "$BUILD_ID"
 ./tests/run.sh e2e "$BUILD_ID"
@@ -516,13 +515,13 @@ O runner executa `cargo fmt`, `cargo check`, `cargo clippy`, `cargo test`,
 ./scripts/docker-dev.sh build
 ./scripts/docker-dev.sh publish-repo --build-id <build-id>
 ./scripts/docker-dev.sh upload-release --tag <tag> --build-id <build-id> --image <img>
-# o script imprime o Build ID, por exemplo: 6.18.64-koma.1
+# o script imprime o Build ID, por exemplo: 6.18.69-koma.1
 ```
 
 ### Artefatos da build
 
 ```bash
-BUILD_ID=6.18.64-koma.1
+BUILD_ID=6.18.69-koma.1
 ./scripts/docker-dev.sh artifacts "$BUILD_ID"
 ```
 
