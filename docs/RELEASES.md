@@ -115,7 +115,7 @@ Source=GitHub Actions, branch `release/apt` protegida e permitida no environment
     * [x] curadoria do repo publicado: última revisão de cada pacote + 1 kernel mais recente; validar correspondência `koma-kernel` × `koma-kernel-<build-id>` e `koma-base` no perfil `release`; `koma-tests` pode ir ao Pages para E2E, mas nunca à imagem de produção; kernels antigos ficam arquivados em Releases, não no Pages;
     * [x] bootstrap do rootfs `release` usa repo local temporário assinado com a chave oficial, remove repo/fonte temporários e não inclui `/system/data/koma/repo` na imagem de produção; `active-build` gravado deterministicamente no chroot;
     * [x] retenção local do kernel: `active-build` + `previous-build`, helper de `APT::NeverAutoRemove` (regex ancorada, fail-safe, recalculado no `postrm`, sem `prerm`); ignorar `uname -r` do host em chroot;
-    * [x] publicação com `InRelease`/`Release.gpg`, `.nojekyll` e polling/retry no E2E remoto; o CI gera o repo do zero sem reaproveitar o `pool/` antigo (`--previous-repo` permanece apenas para uso local/manual);
+    * [x] publicação com `InRelease`/`Release.gpg`, `.nojekyll` e polling/retry no E2E remoto; o CI gera o repo do zero sem reaproveitar o `pool/` antigo;
     * [x] fallback documentado para repo *flat*/CDN/VPS quando o volume/banda justificar; domínio próprio e `koma-packages` adiados para depois da primeira ISO;
     * [x] E2E remoto validando assinatura, instalação real e boot após o upgrade (implementado como opt-in `KOMA_E2E_REMOTE=1`; execução contra o Pages real pendente da configuração inicial do GitHub).
   * [x] Kernel ativo nunca removido por atualização; builds antigas seguem selecionáveis no GRUB (retenção e E2E local/remoto opt-in implementados).

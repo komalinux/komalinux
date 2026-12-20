@@ -115,8 +115,7 @@ Subdiretórios relevantes:
 - `/linux/resources`: árvore equivalente a `/usr` (`bin`, `lib`, `libexec`,
   `share`).
 - `/linux/config/udev`: `udev.conf`, `rules.d` e helpers.
-- `/linux/config/koma`: chave de assinatura de módulos de fallback e arquivos de
-  identidade do Koma.
+- `/linux/config/koma`: diretório de configuração de fábrica do Koma.
 
 ### 2.2. `/system`
 
@@ -145,8 +144,7 @@ O kernel padrão é `6.18.64` com `LOCALVERSION=-koma.<N>`, resultando no Build 
 `6.18.64-koma.<N>`. O contador `<N>` é por versão de kernel, guardado em
 `build/cache/build-counters/<KERNEL_VERSION>`: uma versão nova começa em
 `koma.1` e uma versão existente continua a própria sequência (com o maior build
-já presente em `build/output/<versão>-koma.<N>` como piso). O antigo arquivo
-global `build/cache/build-counter` não é mais lido nem escrito. O fragmento de
+já presente em `build/output/<versão>-koma.<N>` como piso). O fragmento de
 configuração vive em `src/kernel/base.config` e o script
 `scripts/build-kernel.sh` garante, entre outros:
 
@@ -181,8 +179,7 @@ build/output/<build-id>/
 ├── mvp-initramfs/            # árvore de userland
 ├── initramfs.cpio.zst        # único initramfs empacotado (zstd -19, ~28,3 MiB)
 ├── userland-manifest.json
-├── userland-base-manifest.json
-└── userland-firmware/        # stash de firmware para o disco
+└── userland-base-manifest.json
 ```
 
 O initramfs de stage 1 continua sendo montado a partir de `mvp-initramfs/` e
@@ -208,9 +205,7 @@ A raiz ext4 é montada a partir do rootfs produzido por
 `trixie` minbase e uma lista explícita de pacotes de runtime, instala os
 pacotes Koma pelo `apt` a partir de `build/output/repo` e converte a árvore para
 o layout canônico com `scripts/lib/rootfs-canonicalize.sh`. O cache fica em
-`build/cache/rootfs/<uid>/<hash>` e é reutilizado entre imagens. A variável
-`KOMA_ROOTFS_APT=0` mantém o caminho legado baseado na árvore do initramfs para
-depuração.
+`build/cache/rootfs/<uid>/<hash>` e é reutilizado entre imagens.
 
 O stub do GRUB usa o UUID do sistema de arquivos raiz e carrega o menu em
 `/system/data/koma/boot/grub.cfg`. O menu lista cada build instalada e aponta
@@ -255,13 +250,8 @@ Os testes de integração vivem em um binário separado,
 `koma.selftest=<suite>` no kernel command line e executa esse binário; o código
 de teste não faz parte do PID 1. Desde a 2C, `koma-selftest` vem do pacote
 `koma-tests`, instalado apenas quando `KOMA_TEST_IMAGE=1`; a raiz ext4 de
-produção não o contém. O initramfs de stage 1 ainda carrega o binário para
-testes em memória, mas o boot normal faz `switch_root` e usa a raiz do disco.
-
-A imagem de desenvolvimento/teste atual inclui esse binário. A imagem de
-produção não deve incluí-lo. Na próxima fase, o empacotamento Debian terá um
-pacote `koma-tests`, instalado apenas em imagens de teste/CI; o binário poderá
-ser movido para `/linux/resources/libexec/koma-selftest` nessa etapa.
+produção não o contém. O initramfs de stage 1 ainda carrega o binário, mas o
+boot normal faz `switch_root` e usa a raiz do disco.
 
 ### 4.2. Sequência de inicialização
 
@@ -747,9 +737,7 @@ Componentes implementados:
   pelo `koma-base`; `postinst`/`postrm` do kernel descritos em §10.2; sem
   bloqueio `prerm`;
 - **Pages/CDN:** `InRelease` e `Release.gpg` são assinados; o workflow gera o
-  repositório do zero a cada publicação e não reaproveita o `pool/` antigo. A
-  opção `build-publish-repo.sh --previous-repo` continua disponível para
-  publicações locais/manuais, mas não é usada pelo CI;
+  repositório do zero a cada publicação e não reaproveita o `pool/` antigo;
 - **E2E remoto:** `tests/e2e/test-qemu-apt-remote.sh` (opt-in
   `KOMA_E2E_REMOTE=1`, também via `make test-remote`) faz polling/retry até
   `InRelease`/`Release.gpg`/`Packages` assinados ficarem visíveis, sobe uma
@@ -818,7 +806,7 @@ com Source=GitHub Actions; branch `release/apt` protegida com PR vindo da
 - A conta `koma`/senha `koma` é provisória e criada na construção do rootfs.
 - O `koma-tests` é instalado apenas em imagens de teste; a raiz ext4 de
   produção não inclui `koma-selftest`. O initramfs de stage 1 ainda carrega o
-  binário para testes em memória.
+  binário.
 - A retenção do kernel é feita por `APT::NeverAutoRemove` (ativo + anterior) e
   sem `prerm`: a remoção explícita pelo administrador continua permitida por
   desenho; o `postrm` recalcula o estado e estado inconsistente falha de forma

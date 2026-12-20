@@ -254,8 +254,7 @@ make run BUILD_ID=6.18.64-koma.2
 
 Imagens de teste recebem `koma-tests` quando `KOMA_TEST_IMAGE=1`; os alvos E2E
 fazem isso automaticamente. A raiz ext4 de produção gerada por `make build` não
-inclui `koma-selftest`; o initramfs de stage 1 ainda o carrega para testes em
-memória.
+inclui `koma-selftest`; o initramfs de stage 1 ainda o carrega.
 
 ### Versionamento e releases
 
@@ -305,9 +304,6 @@ próximo número a usar:
 - uma versão nova começa em `koma.1` (por exemplo `6.18.69-koma.1`);
 - uma versão já existente continua a própria sequência, considerando também o
   maior `build/output/<versão>-koma.<N>` existente como piso;
-- o antigo contador global `build/cache/build-counter` não é mais lido nem
-  escrito e pode ser removido com segurança após os builds atuais já terem seus
-  outputs em `build/output` (ou um estado próprio em `build-counters/`);
 - após um build bem-sucedido, o próximo contador da versão é gravado como
   `max(estado_anterior, contador_usado + 1)`; build com falha ou diretório de
   saída já existente não avança o contador;
@@ -464,12 +460,9 @@ upgrade.
 
 O Pages/CDN pode manter o índice antigo em cache por cerca de 10 minutos. O
 workflow atual gera o repositório do zero e não reaproveita o `pool/` antigo;
-arquivos antigos não incluídos na nova publicação deixam de existir. Para
-preservar arquivos antigos em publicações locais/manuais,
-`scripts/build-publish-repo.sh` ainda aceita `--previous-repo`, mas o CI não
-usa essa opção. Quando o volume ou a banda justificarem, o fallback documentado
-é um repositório *flat*/CDN/VPS ou R2, mantendo o mesmo layout e
-`KOMA_REPO_URL`.
+arquivos antigos não incluídos na nova publicação deixam de existir. Quando o
+volume ou a banda justificarem, o fallback documentado é um repositório
+*flat*/CDN/VPS ou R2, mantendo o mesmo layout e `KOMA_REPO_URL`.
 
 ### QEMU manual no host
 
@@ -478,8 +471,6 @@ artefatos gerados pelo container:
 
 ```bash
 KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh "$BUILD_ID"
-# ou:
-KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --initramfs "$BUILD_ID"
 ```
 
 Nesse modo o host só precisa de `qemu-system-x86_64` e OVMF. O script não

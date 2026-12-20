@@ -16,7 +16,7 @@ set -Eeuo pipefail
 #
 # Usage:
 #   scripts/build-publish-repo.sh [--deb-dir DIR] [--out DIR]
-#                                 [--build-id ID] [--previous-repo DIR]
+#                                 [--build-id ID]
 #
 # Environment:
 #   KOMA_DEB_OUT          input .deb directory (default build/output/debs)
@@ -37,7 +37,6 @@ source "$ROOT/scripts/lib/apt-key.sh"
 DEB_DIR="${KOMA_DEB_OUT:-$ROOT/build/output/debs}"
 OUT_DIR="${KOMA_PUBLISH_OUT:-$ROOT/build/output/publish-repo}"
 BUILD_ID=""
-PREVIOUS_REPO=""
 SUITE="${KOMA_REPO_SUITE:-koma}"
 COMPONENT="${KOMA_REPO_COMPONENT:-main}"
 ARCH="amd64"
@@ -52,8 +51,6 @@ usage: scripts/build-publish-repo.sh [options]
   --out DIR             output repository directory
                         (default build/output/publish-repo)
   --build-id ID         kernel build ID to publish (default: newest present)
-  --previous-repo DIR   copy extra pool files from a previous repo into the
-                        new pool without indexing them (Pages/CDN grace)
   --help                show this help
 
   env:
@@ -87,11 +84,6 @@ while (($#)); do
             BUILD_ID="$2"
             shift 2
             ;;
-        --previous-repo)
-            (($# >= 2)) || fail "--previous-repo requires a value"
-            PREVIOUS_REPO="$2"
-            shift 2
-            ;;
         --help|-h)
             usage
             exit 0
@@ -115,11 +107,6 @@ koma_apt_profile_validate
 [[ -d "$DEB_DIR" ]] || fail "package directory does not exist: $DEB_DIR"
 DEB_DIR="$(realpath -m "$DEB_DIR")"
 OUT_DIR="$(realpath -m "$OUT_DIR")"
-if [[ -n "$PREVIOUS_REPO" ]]; then
-    [[ -d "$PREVIOUS_REPO" ]] \
-        || fail "previous repository does not exist: $PREVIOUS_REPO"
-    PREVIOUS_REPO="$(realpath -m "$PREVIOUS_REPO")"
-fi
 
 fingerprint="$(koma_apt_key_ensure)"
 [[ -n "$fingerprint" ]] || fail "could not resolve the official release key"
@@ -293,22 +280,6 @@ KOMA_REPO_COMPONENT="$COMPONENT" \
     "$ROOT/scripts/build-apt-repo.sh"
 
 : > "$OUT_DIR/.nojekyll"
-
-# Grace period: keep old pool files reachable for clients/caches that still
-# hold the previous Packages index (GitHub Pages/CDN max-age is ~10 minutes).
-# They are intentionally not indexed in the new Packages/Release.
-if [[ -n "$PREVIOUS_REPO" && -d "$PREVIOUS_REPO/pool/$COMPONENT" ]]; then
-    grace_count=0
-    for old_deb in "$PREVIOUS_REPO/pool/$COMPONENT"/*.deb; do
-        [[ -f "$old_deb" ]] || continue
-        name="${old_deb##*/}"
-        if [[ ! -e "$OUT_DIR/pool/$COMPONENT/$name" ]]; then
-            cp -p "$old_deb" "$OUT_DIR/pool/$COMPONENT/$name"
-            grace_count=$((grace_count + 1))
-        fi
-    done
-    echo "[INFO] publish-repo: grace pool files carried over: $grace_count"
-fi
 
 # Final validation of the published tree.
 [[ -f "$OUT_DIR/.nojekyll" ]] || fail "published repository is missing .nojekyll"

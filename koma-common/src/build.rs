@@ -73,16 +73,9 @@ pub fn sort_installed_builds(builds: &mut [String]) {
     );
 }
 
-pub fn build_module_catalog_dir(build_path: &Path, build_id: &str) -> Option<PathBuf> {
-    // Build caches extracted by build-disk-image.sh and komad keep the catalog
-    // flat under modules/; older layouts may nest it under modules/<build_id>/.
-    let candidates = [
-        build_path.join("modules"),
-        build_path.join("modules").join(build_id),
-    ];
-    candidates
-        .into_iter()
-        .find(|candidate| candidate.join("modules.dep").is_file())
+pub fn build_module_catalog_dir(build_path: &Path) -> Option<PathBuf> {
+    let candidate = build_path.join("modules");
+    candidate.join("modules.dep").is_file().then_some(candidate)
 }
 
 pub fn is_installed_build_dir(path: &Path) -> bool {
@@ -92,9 +85,9 @@ pub fn is_installed_build_dir(path: &Path) -> bool {
     if !metadata.is_dir() {
         return false;
     }
-    let Some(build_id) = path.file_name().and_then(|name| name.to_str()) else {
+    if path.file_name().and_then(|name| name.to_str()).is_none() {
         return false;
-    };
+    }
     if [
         "vmlinuz",
         "initramfs.cpio.zst",
@@ -107,7 +100,7 @@ pub fn is_installed_build_dir(path: &Path) -> bool {
     {
         return false;
     }
-    build_module_catalog_dir(path, build_id).is_some()
+    build_module_catalog_dir(path).is_some()
 }
 
 pub fn discover_installed_builds(paths: &StatePaths) -> Result<Vec<String>, String> {

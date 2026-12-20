@@ -154,10 +154,8 @@ BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 
 O contador de Build ID é por versão de kernel
 (`build/cache/build-counters/<KERNEL_VERSION>`): uma versão nova começa em
-`koma.1` e uma versão existente continua sua própria sequência. O antigo
-arquivo global `build/cache/build-counter` não é mais lido nem escrito; builds
-já existentes em `build/output` continuam servindo de piso para evitar
-colisões. Para
+`koma.1` e uma versão existente continua sua própria sequência. Builds já
+existentes em `build/output` servem de piso para evitar colisões. Para
 trocar de kernel, edite `KERNEL_VERSION` em `config/versions.env` e rode
 `make build` (ou `scripts/build-kernel.sh`); a versão nova gera `koma.1`,
 enquanto builds antigas preservam a numeração. O contador só avança depois de
@@ -304,10 +302,9 @@ make test-packages
   kernel usa `KOMA_SKIP_GRUB_UPDATE=1` e o menu é renderizado depois por
   `build-disk-image.sh` com o UUID real da raiz. `KOMA_TEST_IMAGE=1` inclui
   `koma-tests`; a imagem de produção não contém `koma-selftest`.
-- `scripts/build-disk-image.sh` usa o rootfs APT por padrão
-  (`KOMA_ROOTFS_APT=1`); `KOMA_ROOTFS_APT=0` mantém o caminho legado com a
-  árvore do initramfs para depuração. O cache do rootfs fica em
-  `build/cache/rootfs/<uid>/<hash>` e é reutilizado entre imagens.
+- `scripts/build-disk-image.sh` usa o rootfs APT como fluxo único. O cache do
+  rootfs fica em `build/cache/rootfs/<uid>/<hash>` e é reutilizado entre
+  imagens.
 - `tests/e2e/test-qemu-apt.sh` cobre o repositório assinado, `apt update`,
   `apt install`/`remove`/`install` de `koma-tests`, `apt upgrade`,
   `dpkg --verify`, os symlinks canônicos e a ausência de `systemd`.
@@ -417,9 +414,8 @@ Escopo:
   `active-build` deterministicamente para o build primário no chroot;
 - **Pages/CDN e assinatura**: gerar `InRelease` e `Release.gpg`, incluir
   `.nojekyll`; o workflow atual gera o repositório do zero e não reaproveita o
-  `pool/` antigo (`--previous-repo` permanece disponível apenas para
-  publicações locais/manuais). O E2E remoto deve fazer polling/retry até o novo
-  `InRelease` ficar visível;
+  `pool/` antigo. O E2E remoto deve fazer polling/retry até o novo `InRelease`
+  ficar visível;
 - **E2E remoto no QEMU com rede**: imagem de perfil `release`, `apt update`,
   `apt upgrade` e instalação real de pacote baixado pela internet, validando
   assinatura, kernel ativo preservado, builds antigas ainda presentes no GRUB
@@ -445,9 +441,8 @@ release pode amadurecer depois.
 - `scripts/build-apt-repo.sh` nos dois perfis, com `.nojekyll` e assinatura
   `InRelease`/`Release.gpg`;
 - `scripts/build-publish-repo.sh` para curadoria (última versão/revisão dos
-  cinco pacotes Koma + 1 kernel + metapacote correspondente), validação do
-  `koma-base` release e opção local/manual `--previous-repo` (não usada pelo
-  workflow);
+  cinco pacotes Koma + 1 kernel + metapacote correspondente) e validação do
+  `koma-base` release;
 - `scripts/upload-kernel-release.sh` (usa `gh`, tag de distribuição
   `v<release-name>` sem prefixo `koma-`, não Build ID; cria/atualiza Release em
   rascunho apontando para o commit atual, falha em tag/Release publicada, anexa
