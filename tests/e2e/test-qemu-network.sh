@@ -71,9 +71,7 @@ done
     || koma_test_fail "D-Bus launch helper is missing from the initramfs tree"
 [[ -s "$OUTPUT_DIR/mvp-initramfs/linux/resources/lib/ssl/certs/ca-certificates.crt" ]] \
     || koma_test_fail "CA bundle is missing from the initramfs tree"
-[[ -d "$OUTPUT_DIR/userland-firmware/rtl_nic" ]] \
-    || koma_test_fail "firmware stash is missing from the build output"
-echo "[INFO] host-side network, CA and firmware artifacts are present"
+echo "[INFO] host-side network and CA artifacts are present"
 
 echo "[INFO] building network disk image for $BUILD_ID"
 KOMA_DISK_IMAGE="$IMAGE" \

@@ -153,9 +153,7 @@ case "$1" in
         link_state "$BOOT_DIR/manifest.json.sig" "$STATE_DIR/manifest.sig"
         link_state "$BOOT_DIR/signing_key.x509" "$STATE_DIR/signing_key.x509"
 
-        # Replace a real directory from an older layout with the canonical
-        # symlink to the immutable module catalog.
-        rm -rf "$STATE_DIR/modules"
+        rm -f "$STATE_DIR/modules"
         ln -s "/linux/resources/lib/modules/$BUILD_ID" "$STATE_DIR/modules"
 
         old_active="$(sed -n '1p' "$ACTIVE_FILE" 2>/dev/null || true)"

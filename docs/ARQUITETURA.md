@@ -1,8 +1,8 @@
 # Koma OS — Arquitetura Técnica
 
-> **Fase:** 1 concluída; Fase 2 concluída (2A, 2B, 2C e 2D implementadas; a
-> publicação inicial no GitHub depende da configuração de Pages, Environment e
-> Secrets).
+> **Fase:** Fases 1 e 2 concluídas (2A, 2B, 2C e 2D implementadas, com o
+> repositório APT publicado no GitHub Pages); Fase 3 (`0.3-alpha`) em
+> andamento.
 >
 > **Escopo:** descrever o que já está implementado no `komalinux` nesta fase, as
 > regras que os próximos trabalhos devem respeitar e o modelo alvo de
@@ -115,8 +115,7 @@ Subdiretórios relevantes:
 - `/linux/resources`: árvore equivalente a `/usr` (`bin`, `lib`, `libexec`,
   `share`).
 - `/linux/config/udev`: `udev.conf`, `rules.d` e helpers.
-- `/linux/config/koma`: chave de assinatura de módulos de fallback e arquivos de
-  identidade do Koma.
+- `/linux/config/koma`: diretório de configuração de fábrica do Koma.
 
 ### 2.2. `/system`
 
@@ -141,12 +140,11 @@ O `komad` cria apenas o que é estritamente de runtime em `/system/config`
 
 ### 3.1. Kernel
 
-O kernel padrão é `6.18.64` com `LOCALVERSION=-koma.<N>`, resultando no Build ID
-`6.18.64-koma.<N>`. O contador `<N>` é por versão de kernel, guardado em
+O kernel padrão é `6.18.69` com `LOCALVERSION=-koma.<N>`, resultando no Build ID
+`6.18.69-koma.<N>`. O contador `<N>` é por versão de kernel, guardado em
 `build/cache/build-counters/<KERNEL_VERSION>`: uma versão nova começa em
 `koma.1` e uma versão existente continua a própria sequência (com o maior build
-já presente em `build/output/<versão>-koma.<N>` como piso). O antigo arquivo
-global `build/cache/build-counter` não é mais lido nem escrito. O fragmento de
+já presente em `build/output/<versão>-koma.<N>` como piso). O fragmento de
 configuração vive em `src/kernel/base.config` e o script
 `scripts/build-kernel.sh` garante, entre outros:
 
@@ -181,8 +179,7 @@ build/output/<build-id>/
 ├── mvp-initramfs/            # árvore de userland
 ├── initramfs.cpio.zst        # único initramfs empacotado (zstd -19, ~28,3 MiB)
 ├── userland-manifest.json
-├── userland-base-manifest.json
-└── userland-firmware/        # stash de firmware para o disco
+└── userland-base-manifest.json
 ```
 
 O initramfs de stage 1 continua sendo montado a partir de `mvp-initramfs/` e
@@ -208,9 +205,7 @@ A raiz ext4 é montada a partir do rootfs produzido por
 `trixie` minbase e uma lista explícita de pacotes de runtime, instala os
 pacotes Koma pelo `apt` a partir de `build/output/repo` e converte a árvore para
 o layout canônico com `scripts/lib/rootfs-canonicalize.sh`. O cache fica em
-`build/cache/rootfs/<uid>/<hash>` e é reutilizado entre imagens. A variável
-`KOMA_ROOTFS_APT=0` mantém o caminho legado baseado na árvore do initramfs para
-depuração.
+`build/cache/rootfs/<uid>/<hash>` e é reutilizado entre imagens.
 
 O stub do GRUB usa o UUID do sistema de arquivos raiz e carrega o menu em
 `/system/data/koma/boot/grub.cfg`. O menu lista cada build instalada e aponta
@@ -255,13 +250,8 @@ Os testes de integração vivem em um binário separado,
 `koma.selftest=<suite>` no kernel command line e executa esse binário; o código
 de teste não faz parte do PID 1. Desde a 2C, `koma-selftest` vem do pacote
 `koma-tests`, instalado apenas quando `KOMA_TEST_IMAGE=1`; a raiz ext4 de
-produção não o contém. O initramfs de stage 1 ainda carrega o binário para
-testes em memória, mas o boot normal faz `switch_root` e usa a raiz do disco.
-
-A imagem de desenvolvimento/teste atual inclui esse binário. A imagem de
-produção não deve incluí-lo. Na próxima fase, o empacotamento Debian terá um
-pacote `koma-tests`, instalado apenas em imagens de teste/CI; o binário poderá
-ser movido para `/linux/resources/libexec/koma-selftest` nessa etapa.
+produção não o contém. O initramfs de stage 1 ainda carrega o binário, mas o
+boot normal faz `switch_root` e usa a raiz do disco.
 
 ### 4.2. Sequência de inicialização
 
@@ -330,8 +320,8 @@ A resposta contém:
   "ok": true,
   "message": "status",
   "status": {
-    "build_id": "6.18.64-koma.1",
-    "installed_builds": ["6.18.64-koma.1"],
+    "build_id": "6.18.69-koma.1",
+    "installed_builds": ["6.18.69-koma.1"],
     "modules": ["..."]
   }
 }
@@ -508,7 +498,7 @@ para esse arquivo.
 | `scripts/lib/apt-key.sh` | chave GPG de teste local e chave oficial release (pública versionada/exportada, privada via `KOMA_GPG_PRIVATE_KEY`) |
 | `scripts/build-rootfs.sh` | monta o rootfs Debian via `mmdebstrap` e instala os pacotes Koma com `apt`/`dpkg` (bootstrap local/release) |
 | `scripts/lib/rootfs-customize.sh` | hook de instalação do rootfs (bootstrap local temporário, contas, identidade, estado determinístico) |
-| `.github/workflows/release.yml` | workflow de publicação do repo curado no Pages (`release`/`workflow_dispatch`) |
+| `.github/workflows/release.yml` | workflow de publicação do repo curado no Pages (`push` em `release/apt`/`workflow_dispatch`) |
 | `scripts/lib/rootfs-canonicalize.sh` | converte o rootfs Debian para `/linux`, `/system` e `/home` |
 | `config/versions.env` | fonte única das versões fixadas de kernel, userland e rede |
 | `scripts/build-disk-image.sh` | monta a imagem GPT, ESP, raiz ext4 e menu GRUB (rootfs APT por padrão) |
@@ -574,7 +564,7 @@ por `make test-packages`, pelo E2E local e pelo E2E remoto opt-in. A seção
 Pacote Debian (`Architecture: all`) que mantém a identidade, as políticas, a
 chave do repositório e o helper compartilhado do Koma:
 
-- `/etc/os-release` e `/etc/issue` com a versão humana `0.2-alpha` (derivada de
+- `/etc/os-release` e `/etc/issue` com a versão humana `0.3-alpha` (derivada de
   `KOMA_VERSION` e `KOMA_STAGE`);
 - chave pública do repositório em
   `/linux/resources/share/keyrings/koma-archive-keyring.gpg` (visível como
@@ -599,9 +589,9 @@ chave do repositório e o helper compartilhado do Koma:
   de arquivo.
 
 O campo `Version:` do `DEBIAN/control` usa a forma Debian
-`0.2~alpha-1` (com `~` para ordenação correta no `apt`) apenas para a
+`0.3~alpha-1` (com `~` para ordenação correta no `apt`) apenas para a
 comparação de versões; nomes de release, `/etc/os-release`, `/etc/issue` e
-mensagens para humanos continuam usando `0.2-alpha`.
+mensagens para humanos continuam usando `0.3-alpha`.
 
 As fontes APT usam o formato deb822 em `/etc/apt/sources.list.d/`:
 `debian.sources` para `DEBIAN_SUITE` e `koma.sources` para o repositório Koma.
@@ -616,8 +606,8 @@ Cada build vira um pacote versionado no estilo Debian/Ubuntu, com o Build ID
 completo no nome e na versão:
 
 ```text
-koma-kernel-6.18.64-koma.15
-koma-kernel-6.18.64-koma.16
+koma-kernel-6.18.69-koma.1
+koma-kernel-6.18.69-koma.2
 koma-kernel                 # metapacote que depende da versão mais recente
 ```
 
@@ -709,21 +699,23 @@ Componentes implementados:
   continua gerando/reutilizando a chave de teste em `build/cache`;
 - **kernel e Release:** a compilação continua local (`make build` +
   `make kernel-deb`). A tag do Release é a release da distribuição com prefixo
-  `v` (`koma-0.2-alpha-20261218` -> `v0.2-alpha-20261218`, colisão `-v2`), não
+  `v` (`koma-0.3-alpha-20261220` -> `v0.3-alpha-20261220`, colisão `-v2`), não
   o Build ID do kernel; não há tag por build de kernel.
   `scripts/upload-kernel-release.sh` cria/atualiza um Release em rascunho via
   `gh` (verificando `gh auth status`, `--target` no commit atual, falha se a
   tag/Release já estiver publicada) e anexa o pacote versionado, o metapacote
   `koma-kernel` e, opcionalmente, a imagem `.img` da mesma release.
   `make publish-repo` gera localmente o repo curado/assinado;
-- **workflow `.github/workflows/release.yml`:** dispara em
-  `release: [published]` e `workflow_dispatch` (inputs `tag` e `build_id`),
-  faz checkout explícito de `refs/tags/<tag>` (não da branch principal), valida
-  que há exatamente um pacote versionado + metapacote correspondente e que a
-  imagem, se presente, é da mesma release, baixa os `.deb` do kernel, compila
-  Rust + `koma-base` release, monta e assina o repo curado e publica no Pages
-  via Actions artifact. `contents: read` no job de build; `pages: write` +
-  `id-token: write` no job de deploy; environment `production` para os secrets;
+- **workflow `.github/workflows/release.yml`:** dispara em `push` na branch
+  `release/apt` (merge do PR vindo da `main`) e em `workflow_dispatch` manual,
+  faz checkout da `release/apt`, procura a Release publicada mais recente
+  (ordenada por data) com exatamente um pacote versionado
+  `koma-kernel-<build-id>` e o metapacote
+  `koma-kernel_<build-id>-1_all.deb` correspondente, baixa esses dois `.deb`,
+  recompila Rust + `koma-base` release a partir da branch, monta e assina o
+  repo curado do zero e publica no Pages via Actions artifact. `contents: read`
+  no job de build; `pages: write` + `id-token: write` no job de deploy;
+  environment `production` para os secrets;
 - **curadoria (`scripts/build-publish-repo.sh`):** última versão/revisão de
   `koma-base`, `koma`, `komad`, `komasys` e `koma-tests`, mais um único kernel
   (o selecionado/mais recente) e o metapacote `koma-kernel`; falha se o
@@ -744,10 +736,8 @@ Componentes implementados:
 - **retenção local do kernel:** `scripts/koma-kernel-retention.sh` instalado
   pelo `koma-base`; `postinst`/`postrm` do kernel descritos em §10.2; sem
   bloqueio `prerm`;
-- **Pages/CDN:** `InRelease` e `Release.gpg` são assinados; o workflow baixa os
-  arquivos antigos do `pool/` da publicação anterior e o
-  `build-publish-repo.sh --previous-repo` os mantém no novo artefato sem
-  indexá-los, cobrindo o período de graça (~10 min de cache do Pages/CDN);
+- **Pages/CDN:** `InRelease` e `Release.gpg` são assinados; o workflow gera o
+  repositório do zero a cada publicação e não reaproveita o `pool/` antigo;
 - **E2E remoto:** `tests/e2e/test-qemu-apt-remote.sh` (opt-in
   `KOMA_E2E_REMOTE=1`, também via `make test-remote`) faz polling/retry até
   `InRelease`/`Release.gpg`/`Packages` assinados ficarem visíveis, sobe uma
@@ -755,12 +745,13 @@ Componentes implementados:
   `apt upgrade`, kernel ativo preservado, builds antigas no GRUB e boot após o
   upgrade.
 
-Configuração inicial no GitHub (detalhada no [README](../README.md)): Pages
-com Source=GitHub Actions; environment `production` protegido com segredo
-`KOMA_GPG_PRIVATE_KEY` (e `KOMA_GPG_PASSPHRASE` opcional); chave pública em
-`config/koma-archive-keyring.gpg` e workflow na branch padrão. A primeira
-publicação e a execução do E2E remoto contra o Pages real dependem dessa
-configuração.
+Configuração do GitHub (detalhada no [README](../README.md), já aplicada para
+a publicação atual): Pages com Source=GitHub Actions; branch `release/apt`
+protegida com PR vindo da `main` e sem push direto; environment `production`
+protegido com segredo `KOMA_GPG_PRIVATE_KEY` (e `KOMA_GPG_PASSPHRASE`
+opcional); branch `release/apt` permitida no environment `github-pages`; chave
+pública em `config/koma-archive-keyring.gpg`; workflow presente na branch padrão
+e na `release/apt`.
 
 ### 10.5. Ordem recomendada
 
@@ -772,7 +763,7 @@ configuração.
 4. Publicar o repositório remoto (2D): perfis local/release, chave oficial em
    Secrets, Pages via Actions artifact, curadoria, retenção do kernel,
    E2E remoto e publicação de imagens via GitHub Releases (implementado em
-   §10.4; configuração inicial do GitHub pendente).
+   §10.4 e publicado no GitHub Pages).
 5. Externalizar as definições de serviço do `komad`.
 6. Refinar o `komasys` (`status/start/stop/restart/logs`).
 7. Construir ISO live, instalador e camadas superiores.
@@ -807,15 +798,14 @@ configuração.
   `initramfs.cpio.zst`); os limites do Pages (100 MB por arquivo e 1 GiB por
   site) e o limite soft de 100 GB/mês de banda exigem monitoramento e fallback
   documentado para repo *flat*/CDN/VPS. Domínio próprio e repositório separado
-  `koma-packages` ficam adiados para depois da primeira ISO. A primeira
-  publicação depende de configurar Pages, Environment `production` e Secrets no
-  GitHub; o E2E remoto é opt-in.
+  `koma-packages` ficam adiados para depois da primeira ISO. A publicação no
+  Pages já está configurada; o E2E remoto é opt-in.
 - As definições de serviço estão no Rust, não em arquivos.
 - O `komasys` é somente leitura (`status`, `builds`).
 - A conta `koma`/senha `koma` é provisória e criada na construção do rootfs.
 - O `koma-tests` é instalado apenas em imagens de teste; a raiz ext4 de
   produção não inclui `koma-selftest`. O initramfs de stage 1 ainda carrega o
-  binário para testes em memória.
+  binário.
 - A retenção do kernel é feita por `APT::NeverAutoRemove` (ativo + anterior) e
   sem `prerm`: a remoção explícita pelo administrador continua permitida por
   desenho; o `postrm` recalcula o estado e estado inconsistente falha de forma

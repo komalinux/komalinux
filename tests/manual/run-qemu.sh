@@ -2,7 +2,6 @@
 set -Eeuo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-MODE="disk"
 BUILD_ID=""
 PREBUILT=0
 if [[ "${KOMA_PREBUILT:-0}" == "1" || "${KOMA_DISK_REUSE:-0}" == "1" ]]; then
@@ -10,20 +9,18 @@ if [[ "${KOMA_PREBUILT:-0}" == "1" || "${KOMA_DISK_REUSE:-0}" == "1" ]]; then
 fi
 
 usage() {
-    echo "usage: $0 [--disk|--initramfs] [build-id]"
+    echo "usage: $0 [--disk] [build-id]"
     echo
     echo "  --disk       boot the GPT image through OVMF/GRUB2 (default)"
-    echo "  --initramfs  boot the kernel with the generated initramfs directly"
     echo
-    echo "  env: KOMA_DISK_IMAGE, KOMA_GRUB_TIMEOUT (disk, default 15)"
-    echo "       KOMA_DISK_REUSE=1 (disk: reuse an existing image)"
-    echo "       KOMA_PREBUILT=1   (reuse existing initramfs/image; requires only QEMU)"
+    echo "  env: KOMA_DISK_IMAGE, KOMA_GRUB_TIMEOUT (default 15)"
+    echo "       KOMA_DISK_REUSE=1 (reuse an existing image)"
+    echo "       KOMA_PREBUILT=1   (reuse the existing image; requires only QEMU)"
 }
 
 for argument in "$@"; do
     case "$argument" in
-        --disk) MODE="disk" ;;
-        --initramfs) MODE="initramfs" ;;
+        --disk) ;;
         --help|-h) usage; exit 0 ;;
         -*) usage; exit 2 ;;
         *) BUILD_ID="$argument" ;;
@@ -76,32 +73,22 @@ for asset in vmlinuz modules.tar.zst signing_key.x509; do
         || { echo "[FAIL] required build artifact is missing: $asset"; exit 1; }
 done
 
-if [[ "$MODE" == "disk" ]]; then
-    DISK_IMAGE="${KOMA_DISK_IMAGE:-$BUILD_DIR/koma-disk.img}"
-fi
+DISK_IMAGE="${KOMA_DISK_IMAGE:-$BUILD_DIR/koma-disk.img}"
 
 if [[ "$PREBUILT" == "1" ]]; then
-    if [[ "$MODE" == "disk" ]]; then
-        [[ -s "$DISK_IMAGE" ]] \
-            || { echo "[FAIL] prebuilt disk image is missing: $DISK_IMAGE"; exit 1; }
-        echo "[INFO] reusing prebuilt disk image: $DISK_IMAGE"
-    else
-        [[ -s "$BUILD_DIR/initramfs.cpio.zst" ]] \
-            || { echo "[FAIL] prebuilt initramfs is missing: $BUILD_DIR/initramfs.cpio.zst"; exit 1; }
-        echo "[INFO] reusing prebuilt initramfs: $BUILD_DIR/initramfs.cpio.zst"
-    fi
+    [[ -s "$DISK_IMAGE" ]] \
+        || { echo "[FAIL] prebuilt disk image is missing: $DISK_IMAGE"; exit 1; }
+    echo "[INFO] reusing prebuilt disk image: $DISK_IMAGE"
 else
     "$ROOT/scripts/build-initramfs.sh" "$BUILD_ID"
-    if [[ "$MODE" == "disk" ]]; then
-        # Only forward KOMA_DISK_IMAGE when the user chose it; otherwise the
-        # build script picks the release name and refreshes the koma-disk.img
-        # link that DISK_IMAGE already points to.
-        if [[ -n "${KOMA_DISK_IMAGE:-}" ]]; then
-            export KOMA_DISK_IMAGE
-        fi
-        KOMA_GRUB_TIMEOUT="${KOMA_GRUB_TIMEOUT:-15}" \
-            "$ROOT/scripts/build-disk-image.sh" "$BUILD_ID"
+    # Only forward KOMA_DISK_IMAGE when the user chose it; otherwise the
+    # build script picks the release name and refreshes the koma-disk.img
+    # link that DISK_IMAGE already points to.
+    if [[ -n "${KOMA_DISK_IMAGE:-}" ]]; then
+        export KOMA_DISK_IMAGE
     fi
+    KOMA_GRUB_TIMEOUT="${KOMA_GRUB_TIMEOUT:-15}" \
+        "$ROOT/scripts/build-disk-image.sh" "$BUILD_ID"
 fi
 
 QEMU_ACCEL_ARGS=(-accel tcg)
@@ -111,21 +98,12 @@ if [[ -r /dev/kvm && -w /dev/kvm ]]; then
     QEMU_CPU_ARGS=(-cpu host)
 fi
 
-if [[ "$MODE" == "disk" ]]; then
-    SERIAL_LOG="$BUILD_DIR/manual-qemu-disk-serial.log"
-    # shellcheck source=../../scripts/lib/ovmf.sh
-    source "$ROOT/scripts/lib/ovmf.sh"
-    koma_resolve_ovmf
-    koma_ovmf_qemu_args "$BUILD_DIR/OVMF_VARS_manual.fd"
-    QEMU_BOOT_ARGS=("${KOMA_OVMF_ARGS[@]}" -drive "file=$DISK_IMAGE,if=virtio,format=raw")
-else
-    SERIAL_LOG="$BUILD_DIR/manual-qemu-initramfs-serial.log"
-    QEMU_BOOT_ARGS=(
-        -kernel "$BUILD_DIR/vmlinuz"
-        -initrd "$BUILD_DIR/initramfs.cpio.zst"
-        -append "console=ttyS0 rdinit=/init panic=-1"
-    )
-fi
+SERIAL_LOG="$BUILD_DIR/manual-qemu-disk-serial.log"
+# shellcheck source=../../scripts/lib/ovmf.sh
+source "$ROOT/scripts/lib/ovmf.sh"
+koma_resolve_ovmf
+koma_ovmf_qemu_args "$BUILD_DIR/OVMF_VARS_manual.fd"
+QEMU_BOOT_ARGS=("${KOMA_OVMF_ARGS[@]}" -drive "file=$DISK_IMAGE,if=virtio,format=raw")
 
 : > "$SERIAL_LOG"
 echo "[INFO] serial transcript: $SERIAL_LOG"

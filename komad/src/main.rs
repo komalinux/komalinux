@@ -1,7 +1,7 @@
 use koma_common::build::{
     active_build_id, build_dir, discover_installed_builds, read_loaded_modules, StatePaths,
 };
-use koma_common::config::{adm_group_id, chown_config_path, config_named_id, is_definitive_root};
+use koma_common::config::{adm_group_id, chown_config_path, config_named_id};
 use koma_common::logs::{LogPolicy, RotatingLog};
 use koma_common::mountinfo::{find_exact_mount_from, read_mount_entries, resolve_mount};
 use koma_common::proc::{process_pid_by_comm, tty_service_names, wait_for_dbus_name};
@@ -26,7 +26,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use x509_parser::prelude::{parse_x509_pem, FromDer, ParsedExtension, X509Certificate};
 
-const LEGACY_MODULE_CERT: &str = "/linux/config/koma/signing_key.x509";
 const SYSTEM_DATA_ROOT: &str = "/system/data";
 const SERVICE_LOG_POLICY: &str = "/system/config/koma/logs.toml";
 const AGETTY_BINARY: &str = "/linux/resources/bin/agetty";
@@ -416,9 +415,6 @@ impl Supervisor {
     }
 
     fn start_tty_supervision(&'static self) {
-        if !is_definitive_root() {
-            return;
-        }
         let agetty = if Path::new(AGETTY_BINARY).is_file() {
             AGETTY_BINARY
         } else if Path::new(GETTY_BINARY).is_file() {
@@ -950,11 +946,7 @@ fn initialize_runtime_config() -> Result<(), String> {
 }
 
 fn report_definitive_root_state() {
-    if is_definitive_root() {
-        println!("[INFO] komad: raiz definitiva ext4 detectada; switch_root não será repetido");
-    } else {
-        println!("[INFO] komad: raiz initramfs legada detectada; switch_root do estágio 1 foi preservado");
-    }
+    println!("[INFO] komad: raiz definitiva ext4 detectada; switch_root não será repetido");
 }
 
 fn wait_for_udev_control_socket() -> bool {
@@ -968,16 +960,10 @@ fn wait_for_udev_control_socket() -> bool {
 }
 
 fn start_systemd_udev() -> Result<(), String> {
-    if !is_definitive_root() {
-        println!("[INFO] udev: raiz initramfs legada detectada; systemd-udevd não será iniciado");
-        return Ok(());
-    }
-
     let udevd = Path::new("/linux/resources/lib/systemd/systemd-udevd");
     let udevadm = Path::new("/linux/resources/bin/udevadm");
     if !udevd.exists() || !udevadm.exists() {
-        println!("[INFO] udev: systemd-udevd ausente; modo legado de initramfs preservado");
-        return Ok(());
+        return Err("systemd-udevd/udevadm is missing from the disk root".to_string());
     }
 
     fs::create_dir_all("/run/udev").map_err(|error| format!("cannot create /run/udev: {error}"))?;
@@ -1137,15 +1123,8 @@ fn mount_pseudo_terminals() -> io::Result<()> {
 
 fn active_module_certificate(paths: &StatePaths, build_id: &str) -> PathBuf {
     // The running kernel carries the module-signing key for its own osrelease.
-    // The per-build certificate must be validated against that key; the shared
-    // /linux/config copy is only a fallback for in-memory boots where no
-    // build cache is present.
-    let installed = build_dir(paths, build_id).join("signing_key.x509");
-    if installed.is_file() {
-        installed
-    } else {
-        PathBuf::from(LEGACY_MODULE_CERT)
-    }
+    // The per-build certificate must be validated against that key.
+    build_dir(paths, build_id).join("signing_key.x509")
 }
 
 fn parse_asymmetric_keys_from_proc_keys(proc_keys: &str) -> Vec<(u32, String)> {

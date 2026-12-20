@@ -18,9 +18,7 @@ SECONDARY_BUILD_IDS=()
 if (( $# > 1 )); then
     SECONDARY_BUILD_IDS=("${@:2}")
 fi
-# Phase 2C builds the disk rootfs from the signed local APT repository. Set
-# KOMA_ROOTFS_APT=0 to use the legacy initramfs-tree image path for debugging.
-ROOTFS_APT="${KOMA_ROOTFS_APT:-1}"
+# The disk rootfs is built from the signed local APT repository.
 TEST_IMAGE="${KOMA_TEST_IMAGE:-0}"
 
 # shellcheck source=lib/grub-menu.sh
@@ -38,7 +36,6 @@ usage() {
     echo "       KOMA_DISK_MANIFEST, KOMA_GRUB_STUB_OUT, KOMA_GRUB_MENU_OUT"
     echo "       KOMA_GRUB_TIMEOUT (default 10), KOMA_GRUB_EXTRA_CMDLINE (appended to every entry)"
     echo "       KOMA_GRUB_DEFAULT_BUILD (default: first build; must be one of the installed builds)"
-    echo "       KOMA_ROOTFS_APT (default 1; 0 uses the legacy initramfs-tree root)"
     echo "       KOMA_TEST_IMAGE (default 0; 1 installs koma-tests and builds the test rootfs)"
     echo "       KOMA_REPO_PROFILE (default local; release builds the production HTTPS image)"
     echo "       KOMA_REPO_URL (HTTPS repository URL for the release profile)"
@@ -88,10 +85,7 @@ for secondary in "${SECONDARY_BUILD_IDS[@]}"; do
     ALL_BUILD_IDS+=("$secondary")
 done
 
-REQUIRED_COMMANDS=(sgdisk mkfs.vfat mke2fs mmd mcopy grub-mkstandalone grub-script-check blkid python3 truncate zstd tar fakeroot)
-if [[ "$ROOTFS_APT" == "1" ]]; then
-    REQUIRED_COMMANDS+=(mmdebstrap sha256sum)
-fi
+REQUIRED_COMMANDS=(sgdisk mkfs.vfat mke2fs mmd mcopy grub-mkstandalone grub-script-check blkid python3 truncate zstd tar fakeroot mmdebstrap sha256sum)
 for command in "${REQUIRED_COMMANDS[@]}"; do
     if ! command -v "$command" >/dev/null 2>&1; then
         echo "[FAIL] required command is missing: $command"
@@ -186,8 +180,7 @@ require_rootfs_binary() {
 # dbus-daemon-launch-helper must be setuid root with group messagebus, exactly
 # like the Debian package post-install step. It does not need the setgid bit:
 # dbus-daemon itself runs as messagebus, so the helper inherits that egid. The
-# GID is read from the assembled rootfs, because the Debian base and the legacy
-# userland tree may allocate different system GIDs.
+# GID is read from the assembled rootfs.
 
 require_build_artifacts() {
     local target="$1"
@@ -217,65 +210,6 @@ require_build_artifacts() {
         || fail "systemd-udevd is missing from the initramfs tree of $target"
     [[ -x "$dir/mvp-initramfs/linux/resources/bin/modprobe" ]] \
         || fail "modprobe is missing from the initramfs tree of $target"
-}
-
-populate_build_cache() {
-    local target="$1"
-    local src="$ROOT/build/output/$target"
-    local dest="$ROOT_STAGE/system/data/koma/builds/$target"
-
-    mkdir -p "$dest/modules"
-    cp "$src/vmlinuz" "$dest/vmlinuz"
-    cp "$src/initramfs.cpio.zst" "$dest/initramfs.cpio.zst"
-    cp "$src/manifest.json" "$dest/manifest.json"
-    cp "$src/manifest.json.sig" "$dest/manifest.sig"
-    cp "$src/signing_key.x509" "$dest/signing_key.x509"
-    cp "$src/modules.tar.zst" "$dest/modules.tar.zst"
-
-    if [[ -d "$src/modules/$target" ]]; then
-        cp -a "$src/modules/$target/." "$dest/modules/"
-    else
-        tar --zstd -xf "$src/modules.tar.zst" -C "$dest/modules"
-    fi
-
-    # Validate that the cached module catalog matches the signed manifest.
-    local expected actual
-    expected="$(python3 - "$dest/manifest.json" <<'PY'
-import json
-import sys
-
-with open(sys.argv[1], encoding="utf-8") as handle:
-    manifest = json.load(handle)
-print(manifest.get("modules_archive", {}).get("total_modules", 0))
-PY
-)"
-    actual="$(find "$dest/modules" -type f -name '*.ko.zst' | wc -l | tr -d '[:space:]')"
-    [[ "$expected" == "$actual" ]] || fail "module count mismatch for $target: manifest=$expected extracted=$actual"
-    [[ -s "$dest/modules/modules.dep" ]] \
-        || fail "module catalog for $target has no modules.dep in its build cache"
-    log "build cache $target contains $actual signed modules"
-}
-
-install_linux_module_catalog() {
-    local target="$1"
-    local src="$ROOT/build/output/$target/modules/$target"
-    local dest="$ROOT_STAGE/linux/resources/lib/modules/$target"
-
-    # /linux is a single, shared tree. The userland comes from the primary
-    # build, but every installed build needs its own depmod catalog next to the
-    # others so that modprobe resolves by /proc/sys/kernel/osrelease.
-    mkdir -p "$dest"
-    if [[ -d "$src" ]]; then
-        cp -a "$src/." "$dest/"
-    else
-        local extraction="$WORK_DIR/modules-$target"
-        mkdir -p "$extraction"
-        tar --zstd -xf "$ROOT/build/output/$target/modules.tar.zst" -C "$extraction"
-        cp -a "$extraction/." "$dest/"
-    fi
-    [[ -s "$dest/modules.dep" ]] \
-        || fail "module catalog for $target has no modules.dep under /linux/resources/lib/modules"
-    log "linux module catalog $target installed under /linux/resources/lib/modules/$target"
 }
 
 write_stub() {
@@ -401,61 +335,47 @@ mmd "${ESP_MTOOLS[@]}" ::EFI ::EFI/BOOT ::EFI/koma
 mcopy -o "${ESP_MTOOLS[@]}" "$WORK_DIR/BOOTX64.EFI" ::EFI/BOOT/BOOTX64.EFI
 mcopy -o "${ESP_MTOOLS[@]}" "$STUB_CFG" ::EFI/koma/grub.cfg
 
-# Assemble the canonical root tree. Phase 2C uses the signed local APT
-# repository and mmdebstrap; KOMA_ROOTFS_APT=0 keeps the legacy initramfs-tree
-# path for debugging and for bisecting packaging problems.
+# Assemble the canonical root tree from the signed APT repository and mmdebstrap.
 ROOT_STAGE="$WORK_DIR/root"
 ROOTFS_MANIFEST=""
 mkdir -p "$ROOT_STAGE"
 
-if [[ "$ROOTFS_APT" == "1" ]]; then
-    log "preparing the Phase 2C apt rootfs"
-    rootfs_args=("${ALL_BUILD_IDS[@]}")
-    if [[ "$TEST_IMAGE" == "1" ]]; then
-        rootfs_args=(--test "${rootfs_args[@]}")
+log "preparing the apt rootfs"
+rootfs_args=("${ALL_BUILD_IDS[@]}")
+if [[ "$TEST_IMAGE" == "1" ]]; then
+    rootfs_args=(--test "${rootfs_args[@]}")
+fi
+ROOTFS_PATH="$(KOMA_ROOTFS_TEST="$TEST_IMAGE" \
+    "$ROOT/scripts/build-rootfs.sh" "${rootfs_args[@]}")"
+[[ -d "$ROOTFS_PATH" ]] \
+    || fail "rootfs builder returned an invalid path: $ROOTFS_PATH"
+ROOTFS_MANIFEST="$(dirname "$ROOTFS_PATH")/rootfs-manifest.json"
+[[ -s "$ROOTFS_MANIFEST" ]] \
+    || fail "rootfs manifest is missing: $ROOTFS_MANIFEST"
+cp -a "$ROOTFS_PATH/." "$ROOT_STAGE/"
+if [[ "$KOMA_REPO_PROFILE" == "release" ]]; then
+    if [[ -e "$ROOT_STAGE/system/data/koma/repo" ]]; then
+        fail "release production image must not contain /system/data/koma/repo"
     fi
-    ROOTFS_PATH="$(KOMA_ROOTFS_TEST="$TEST_IMAGE" \
-        "$ROOT/scripts/build-rootfs.sh" "${rootfs_args[@]}")"
-    [[ -d "$ROOTFS_PATH" ]] \
-        || fail "rootfs builder returned an invalid path: $ROOTFS_PATH"
-    ROOTFS_MANIFEST="$(dirname "$ROOTFS_PATH")/rootfs-manifest.json"
-    [[ -s "$ROOTFS_MANIFEST" ]] \
-        || fail "rootfs manifest is missing: $ROOTFS_MANIFEST"
-    cp -a "$ROOTFS_PATH/." "$ROOT_STAGE/"
-    if [[ "$KOMA_REPO_PROFILE" == "release" ]]; then
-        if [[ -e "$ROOT_STAGE/system/data/koma/repo" ]]; then
-            fail "release production image must not contain /system/data/koma/repo"
-        fi
-        koma_sources="$ROOT_STAGE/system/config/apt/sources.list.d/koma.sources"
-        [[ -s "$koma_sources" ]]             || fail "release image is missing /etc/apt/sources.list.d/koma.sources"
-        grep -Fxq "URIs: $KOMA_REPO_URL" "$koma_sources"             || fail "release image koma.sources does not point to $KOMA_REPO_URL"
-        grep -Fxq 'Signed-By: /usr/share/keyrings/koma-archive-keyring.gpg' "$koma_sources"             || fail "release image koma.sources does not use /usr/share/keyrings/koma-archive-keyring.gpg"
-        if grep -Fq 'file://' "$koma_sources"; then
-            fail "release image koma.sources must not contain a file:// URI"
-        fi
-        if compgen -G "$ROOT_STAGE/system/config/apt/sources.list.d/koma-bootstrap.sources" >/dev/null; then
-            fail "temporary bootstrap source leaked into the release image"
-        fi
+    koma_sources="$ROOT_STAGE/system/config/apt/sources.list.d/koma.sources"
+    [[ -s "$koma_sources" ]] \
+        || fail "release image is missing /etc/apt/sources.list.d/koma.sources"
+    grep -Fxq "URIs: $KOMA_REPO_URL" "$koma_sources" \
+        || fail "release image koma.sources does not point to $KOMA_REPO_URL"
+    grep -Fxq 'Signed-By: /usr/share/keyrings/koma-archive-keyring.gpg' "$koma_sources" \
+        || fail "release image koma.sources does not use /usr/share/keyrings/koma-archive-keyring.gpg"
+    if grep -Fq 'file://' "$koma_sources"; then
+        fail "release image koma.sources must not contain a file:// URI"
     fi
-else
-    log "assembling the legacy initramfs-tree rootfs"
-    cp -a "$ROOT/build/output/$BUILD_ID/mvp-initramfs/." "$ROOT_STAGE/"
-
-    # The stage-1 initramfs intentionally excludes the large firmware
-    # tree. Merge the published firmware stash into the definitive /linux root
-    # only. /lib -> /linux/resources/lib makes it visible as /lib/firmware.
-    FIRMWARE_STASH="$ROOT/build/output/$BUILD_ID/userland-firmware"
-    [[ -d "$FIRMWARE_STASH" ]] \
-        || fail "firmware stash is missing: build/output/$BUILD_ID/userland-firmware"
-    mkdir -p "$ROOT_STAGE/linux/resources/lib/firmware"
-    cp -a "$FIRMWARE_STASH/." "$ROOT_STAGE/linux/resources/lib/firmware/"
-    rm -f "$ROOT_STAGE/linux/resources/lib/firmware/README"
+    if compgen -G "$ROOT_STAGE/system/config/apt/sources.list.d/koma-bootstrap.sources" >/dev/null; then
+        fail "temporary bootstrap source leaked into the release image"
+    fi
 fi
 
 for binary in komad komasys koma udevadm modprobe depmod lsmod; do
     require_rootfs_binary "$binary"
 done
-if [[ "$TEST_IMAGE" == "1" || "$ROOTFS_APT" != "1" ]]; then
+if [[ "$TEST_IMAGE" == "1" ]]; then
     require_rootfs_binary koma-selftest
 else
     [[ ! -e "$ROOT_STAGE/linux/resources/bin/koma-selftest" ]] \
@@ -509,9 +429,6 @@ for binary in sudo mount umount cfdisk setpriv agetty getty login passwd mke2fs 
     dbus-daemon dbus-send NetworkManager nmcli iwctl; do
     require_rootfs_binary "$binary"
 done
-if [[ "$ROOTFS_APT" != "1" ]]; then
-    require_rootfs_binary coreutils
-fi
 [[ -x "$ROOT_STAGE/linux/resources/libexec/iwd" ]] \
     || fail "iwd is missing from the disk root"
 [[ -s "$ROOT_STAGE/linux/resources/lib/ssl/certs/ca-certificates.crt" ]] \
@@ -527,12 +444,6 @@ compgen -G "$ROOT_STAGE/linux/resources/lib/firmware/iwlwifi-*.ucode" >/dev/null
 [[ -x "$ROOT_STAGE/linux/resources/lib/dbus-1.0/dbus-daemon-launch-helper" ]] \
     || fail "D-Bus launch helper is missing from the disk root"
 
-for build_id in "${ALL_BUILD_IDS[@]}"; do
-    if [[ "$ROOTFS_APT" != "1" ]]; then
-        populate_build_cache "$build_id"
-        install_linux_module_catalog "$build_id"
-    fi
-done
 for build_id in "${ALL_BUILD_IDS[@]}"; do
     [[ -s "$ROOT_STAGE/linux/resources/lib/modules/$build_id/modules.dep" ]] \
         || fail "module catalog for $build_id is incomplete under /linux/resources/lib/modules"
@@ -553,10 +464,9 @@ cp "$STUB_CFG" "$ROOT_STAGE/linux/boot/grub-stub.cfg"
 
 cp "$MENU_CFG" "$ROOT_STAGE/system/data/koma/boot/grub.cfg"
 
-# Resolve the messagebus GID from the assembled rootfs. Debian and the legacy
-# userland tree may allocate different system GIDs.
+# Resolve the messagebus GID from the assembled rootfs.
 GROUP_FILE="$ROOT_STAGE/system/config/group"
-[[ -f "$GROUP_FILE" ]] || GROUP_FILE="$ROOT_STAGE/etc/group"
+[[ -f "$GROUP_FILE" ]] || fail "messagebus group is missing from the assembled rootfs"
 MESSAGEBUS_GID="$(awk -F: '$1 == "messagebus" { print $3 }' "$GROUP_FILE")"
 [[ -n "$MESSAGEBUS_GID" ]] || fail "messagebus group is missing from the assembled rootfs"
 

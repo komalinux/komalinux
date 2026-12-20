@@ -14,7 +14,7 @@
 | Área | Estado | Evidência |
 | --- | --- | --- |
 | Workspace Rust (`komad`, `komasys`, `koma`, `koma-selftest`, `koma-common`) | Concluído | `cargo check/test --workspace` verdes |
-| Kernel próprio e assinatura de módulos | Concluído | `scripts/build-kernel.sh`, `src/kernel/base.config` |
+| Kernel próprio (`6.18.69`) e assinatura de módulos | Concluído | `scripts/build-kernel.sh`, `src/kernel/base.config` |
 | Initramfs e árvore de userland | Concluído | `scripts/build-initramfs.sh` |
 | Imagem GPT + OVMF + GRUB2 | Concluído | `scripts/build-disk-image.sh` |
 | `komad` PID 1, udev, rede, TTYs, logs, socket | Concluído | testes E2E de disco/udev/rede/userland |
@@ -26,9 +26,9 @@
 | Pacotes `.deb` dos binários Rust | Concluído (2A) | `scripts/build-debs.sh`, `make deb` |
 | Pacotes `koma-base` e `koma-kernel` | Concluído (2B) | `scripts/build-debs.sh`, `scripts/build-kernel-deb.sh`, `tests/packages/run.sh` |
 | Imagem montada via `apt`/`dpkg` | Concluída (2C) | `scripts/build-apt-repo.sh`, `scripts/build-rootfs.sh`, `tests/e2e/test-qemu-apt.sh` |
-| Repositório remoto em GitHub Pages (Releases para imagens) | Concluída (2D) | `.github/workflows/release.yml`, `scripts/build-publish-repo.sh`, `scripts/upload-kernel-release.sh` (configuração inicial do GitHub pendente) |
-| Definições de serviço externalizadas | Futura (Fase 3) | hoje no Rust do `komad` |
-| `komasys` com controle de serviços | Futura (Fase 3) | hoje `status`/`builds` |
+| Repositório remoto em GitHub Pages (Releases para imagens) | Concluída (2D) | `.github/workflows/release.yml`, `scripts/build-publish-repo.sh`, `scripts/upload-kernel-release.sh` (publicado no GitHub Pages) |
+| Definições de serviço externalizadas | Próxima (Fase 3 — `0.3-alpha`) | hoje no Rust do `komad` |
+| `komasys` com controle de serviços | Próxima (Fase 3 — `0.3-alpha`) | hoje `status`/`builds` |
 | Usuários, login textual e permissões | Futura (Fase 4) | contas locais e TTYs |
 | ISO live e instalador textual | Futura (Fase 5) | `0.99-beta` |
 | Ambiente gráfico e desktop | Futura (Fase 6) | `27-rc1` → `Koma 27` |
@@ -132,7 +132,7 @@ Os itens de build/QEMU dependem do host ter kernel sources, QEMU, OVMF, GRUB,
 
 # 2. kernel (gera o Build ID; contador por versão em build/cache/build-counters/<KERNEL_VERSION>)
 ./scripts/build-kernel.sh
-BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
+BUILD_ID=6.18.69-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 
 # 3. artefatos
 ./tests/run.sh artifacts "$BUILD_ID"
@@ -154,10 +154,8 @@ BUILD_ID=6.18.64-koma.1   # substitua pelo ID impresso pelo build-kernel.sh
 
 O contador de Build ID é por versão de kernel
 (`build/cache/build-counters/<KERNEL_VERSION>`): uma versão nova começa em
-`koma.1` e uma versão existente continua sua própria sequência. O antigo
-arquivo global `build/cache/build-counter` não é mais lido nem escrito; builds
-já existentes em `build/output` continuam servindo de piso para evitar
-colisões. Para
+`koma.1` e uma versão existente continua sua própria sequência. Builds já
+existentes em `build/output` servem de piso para evitar colisões. Para
 trocar de kernel, edite `KERNEL_VERSION` em `config/versions.env` e rode
 `make build` (ou `scripts/build-kernel.sh`); a versão nova gera `koma.1`,
 enquanto builds antigas preservam a numeração. O contador só avança depois de
@@ -304,10 +302,9 @@ make test-packages
   kernel usa `KOMA_SKIP_GRUB_UPDATE=1` e o menu é renderizado depois por
   `build-disk-image.sh` com o UUID real da raiz. `KOMA_TEST_IMAGE=1` inclui
   `koma-tests`; a imagem de produção não contém `koma-selftest`.
-- `scripts/build-disk-image.sh` usa o rootfs APT por padrão
-  (`KOMA_ROOTFS_APT=1`); `KOMA_ROOTFS_APT=0` mantém o caminho legado com a
-  árvore do initramfs para depuração. O cache do rootfs fica em
-  `build/cache/rootfs/<uid>/<hash>` e é reutilizado entre imagens.
+- `scripts/build-disk-image.sh` usa o rootfs APT como fluxo único. O cache do
+  rootfs fica em `build/cache/rootfs/<uid>/<hash>` e é reutilizado entre
+  imagens.
 - `tests/e2e/test-qemu-apt.sh` cobre o repositório assinado, `apt update`,
   `apt install`/`remove`/`install` de `koma-tests`, `apt upgrade`,
   `dpkg --verify`, os symlinks canônicos e a ausência de `systemd`.
@@ -331,7 +328,7 @@ make disk BUILD_ID=<build-id>
 make test BUILD_ID=<build-id>
 ```
 
-### 3.4. Fase 2D — Repositório Remoto e Atualização pela Internet (Concluída; publicação inicial depende do GitHub)
+### 3.4. Fase 2D — Repositório Remoto e Atualização pela Internet (Concluída)
 
 O APT trata o campo `Filename` do `Packages` como caminho relativo à raiz do
 repositório, não como URL absoluta. Por isso, o desenho de separar "metadados
@@ -377,15 +374,19 @@ Escopo:
   `make kernel-deb` empacota o kernel em `koma-kernel-<build-id>` e no
   metapacote `koma-kernel`. Na 2D o CI não compila kernel;
 - **fluxo de release**: o kernel `.deb` (pacote versionado + metapacote) é
-  anexado como asset de um GitHub Release em rascunho. Ao publicar o Release
-  (`release: [published]`) — ou via `workflow_dispatch` idempotente — o
-  workflow baixa esses assets, compila os crates Rust e o `koma-base` no perfil
-  `release`, monta o repositório curado, assina com a chave oficial e publica
-  no Pages. A imagem de disco é gerada localmente e anexada ao mesmo Release
-  pelo helper `gh` (o CI não recompila kernel nem monta a imagem);
+  anexado como asset de um GitHub Release em rascunho. A publicação no Pages
+  ocorre por `push` na branch `release/apt` (merge do PR vindo da `main`) ou
+  por `workflow_dispatch` manual: o workflow procura a Release publicada mais
+  recente com os dois assets do kernel, baixa esses `.deb`, compila os cinco
+  pacotes Koma a partir da branch no perfil `release`, monta o repositório
+  curado do zero, assina com a chave oficial e publica no Pages. A imagem de
+  disco é gerada localmente e anexada ao mesmo Release pelo helper `gh` (o CI
+  não recompila kernel nem monta a imagem). Publicar uma Release não dispara o
+  workflow;
 - **permissões do workflow**: `contents: read` para baixar os assets do
   Release; `pages: write` + `id-token: write` no job do Pages; o workflow
-  precisa estar na branch padrão;
+  precisa estar na branch padrão (para `workflow_dispatch`) e na `release/apt`
+  (para o gatilho de `push`);
 - **curadoria do repositório publicado**: publicar apenas a última revisão de
   cada pacote Koma e **um único kernel** (o da release atual). O sistema já
   instalado mantém o kernel anterior localmente para fallback; kernels antigos
@@ -412,9 +413,9 @@ Escopo:
   administrador continua possível. O `rootfs-customize.sh` deve definir
   `active-build` deterministicamente para o build primário no chroot;
 - **Pages/CDN e assinatura**: gerar `InRelease` e `Release.gpg`, incluir
-  `.nojekyll`, e considerar um período de graça para arquivos da versão
-  anterior no `pool/` por causa do cache do Pages/CDN (`max-age` de ~10 min).
-  O E2E remoto deve fazer polling/retry até o novo `InRelease` ficar visível;
+  `.nojekyll`; o workflow atual gera o repositório do zero e não reaproveita o
+  `pool/` antigo. O E2E remoto deve fazer polling/retry até o novo `InRelease`
+  ficar visível;
 - **E2E remoto no QEMU com rede**: imagem de perfil `release`, `apt update`,
   `apt upgrade` e instalação real de pacote baixado pela internet, validando
   assinatura, kernel ativo preservado, builds antigas ainda presentes no GRUB
@@ -440,17 +441,18 @@ release pode amadurecer depois.
 - `scripts/build-apt-repo.sh` nos dois perfis, com `.nojekyll` e assinatura
   `InRelease`/`Release.gpg`;
 - `scripts/build-publish-repo.sh` para curadoria (última versão/revisão dos
-  cinco pacotes Koma + 1 kernel + metapacote correspondente), validação do
-  `koma-base` release e período de graça via `--previous-repo`;
+  cinco pacotes Koma + 1 kernel + metapacote correspondente) e validação do
+  `koma-base` release;
 - `scripts/upload-kernel-release.sh` (usa `gh`, tag de distribuição
   `v<release-name>` sem prefixo `koma-`, não Build ID; cria/atualiza Release em
   rascunho apontando para o commit atual, falha em tag/Release publicada, anexa
   `.deb` do kernel e imagem opcional da mesma release, `--publish`);
-- `.github/workflows/release.yml` (`release: [published]` e
-  `workflow_dispatch` idempotente, checkout explícito de `refs/tags/<tag>`,
-  validação de exatamente um kernel versionado + metapacote correspondente e
-  imagem da mesma release, `contents: read` no build, `pages: write` +
-  `id-token: write` no deploy, environment `production` para secrets);
+- `.github/workflows/release.yml` (`push` em `release/apt` e
+  `workflow_dispatch` manual, checkout da `release/apt`, seleção da Release
+  publicada mais recente com um kernel versionado + metapacote correspondente,
+  recompilação dos cinco pacotes Koma, geração do repo curado do zero,
+  `contents: read` no build, `pages: write` + `id-token: write` no deploy,
+  environment `production` para secrets);
 - `scripts/build-rootfs.sh` + `scripts/lib/rootfs-customize.sh` com bootstrap
   local temporário assinado pela chave do perfil, remoção no perfil `release`
   de `/system/data/koma/repo` e da fonte temporária, `active-build`
@@ -465,9 +467,11 @@ release pode amadurecer depois.
 
 Configuração inicial no GitHub e comandos de publicação estão no
 [README](../README.md) e em `docs/ARQUITETURA.md` §10.4: Pages com
-Source=GitHub Actions, environment `production` protegido com secrets
-`KOMA_GPG_PRIVATE_KEY` e `KOMA_GPG_PASSPHRASE` opcional, chave pública em
-`config/koma-archive-keyring.gpg` e workflow na branch padrão.
+Source=GitHub Actions, branch `release/apt` protegida com PR vindo da `main`
+e permitida no environment `github-pages`, environment `production` protegido
+com secrets `KOMA_GPG_PRIVATE_KEY` e `KOMA_GPG_PASSPHRASE` opcional, chave
+pública em `config/koma-archive-keyring.gpg` e workflow presente na branch
+padrão e na `release/apt`.
 
 **Critério de aceite 2D:** na VM QEMU com rede habilitada e `koma.sources`
 apontando para o repositório HTTPS, executar `apt update` e `apt upgrade`
@@ -475,13 +479,13 @@ baixando e instalando pacotes reais pela internet, com assinatura válida,
 kernel ativo preservado, builds antigas ainda presentes no GRUB e o sistema
 bootando normalmente após a atualização. O fluxo está implementado e validado
 localmente nos perfis `local`/`release` com fixture de chave e no E2E `apt`
-local; a execução contra o Pages real fica pendente da configuração inicial do
-GitHub e do primeiro Release publicado
-(`KOMA_E2E_REMOTE=1 tests/e2e/test-qemu-apt-remote.sh`).
+local; a primeira publicação no GitHub Pages foi concluída (kernel
+`6.18.64-koma.3`). O E2E remoto contra o Pages real permanece disponível como
+opt-in (`KOMA_E2E_REMOTE=1 tests/e2e/test-qemu-apt-remote.sh`).
 
 ---
 
-## 4. Fase 3 (`0.3-alpha`) — Serviços Declarativos e Controle do `komad`
+## 4. Fase 3 (`0.3-alpha`) — Serviços Declarativos e Controle do `komad` (Próxima)
 
 - Externalizar a tabela de serviços do código Rust para
   `/system/config/koma/services/*.toml` (binário, args, dependências,
@@ -556,7 +560,7 @@ GitHub e do primeiro Release publicado
 
 ### 9.4. Por entrega de sistema
 
-- imagem GPT válida (`koma-0.2-alpha-YYYYMMDD.img`);
+- imagem GPT válida (`koma-0.3-alpha-YYYYMMDD.img`);
 - boot OVMF/GRUB até `komad`, com rootfs montado via `apt`/`dpkg`;
 - E2E de space, disco, estado, udev, userland, rede e apt verdes;
 - `dpkg --verify` sem erros e `systemd` ausente da imagem;

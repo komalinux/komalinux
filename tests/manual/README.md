@@ -19,7 +19,6 @@ Checklist rápido do que dá para testar:
 - persistência em `/linux`, `/system/data` e `/home`;
 - conta `koma`, `su`, `sudo` e TTYs supervisionados;
 - imagem de teste com `koma-selftest`;
-- boot pelo initramfs (stage 1).
 
 ## 1. Pré-requisitos
 
@@ -40,7 +39,7 @@ rootfs Debian (via `mmdebstrap`/`apt`) e a imagem GPT. O primeiro build baixa
 pacotes Debian e demora mais. A saída fica em:
 
 ```text
-build/output/<build-id>/koma-0.2-alpha-YYYYMMDD.img
+build/output/<build-id>/koma-0.3-alpha-YYYYMMDD.img
 build/output/<build-id>/koma-disk.img -> imagem mais recente
 ```
 
@@ -154,9 +153,9 @@ Valores esperados:
 /etc    -> /system/config
 /var    -> /system/data
 /bin    -> /linux/resources/bin
-/sbin   -> /linux/resources/bin
+/sbin   -> /linux/resources/sbin
 /lib    -> /linux/resources/lib
-/lib64  -> /linux/resources/lib
+/lib64  -> /linux/resources/lib64
 /boot   -> /linux/boot
 /srv    -> /system/data
 /tmp    -> /system/temp
@@ -516,22 +515,7 @@ A suíte roda sozinha e desliga a VM; o serial fica em
 `koma.selftest` para `qemu-space-`, `qemu-disk-boot-`, `qemu-state-`,
 `qemu-udev-`, `qemu-userland-` ou `qemu-network-` para assistir outra suíte.
 
-## 15. Boot pelo initramfs (stage 1)
-
-Além do disco, é possível iniciar apenas kernel + initramfs:
-
-```bash
-KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --initramfs "$BUILD_ID"
-```
-
-O modo direto usa `build/output/$BUILD_ID/initramfs.cpio.zst` (zstd), que o
-kernel descompacta com `CONFIG_RD_ZSTD=y`.
-
-Esse modo não usa o rootfs ext4; serve para inspecionar o stage 1 e o shell do
-`komad` no initramfs. APT, persistência, `koma space` e os serviços do sistema
-definitivo não são representativos nesse modo.
-
-## 16. Múltiplas builds e menu GRUB
+## 15. Múltiplas builds e menu GRUB
 
 A imagem manual padrão lista a build usada no build. Para instalar uma segunda
 build e escolher no GRUB, é preciso ter os artefatos e o `.deb` de kernel das
@@ -549,7 +533,7 @@ O menu em `/system/data/koma/boot/grub.cfg` lista as duas entradas e o
 `komasys builds` mostra as builds instaladas. Essa é uma operação avançada;
 para o fluxo normal, use uma build por imagem.
 
-## 17. Problemas comuns
+## 16. Problemas comuns
 
 - **`qemu-system-x86_64` não encontrado:** instale QEMU no host.
 - **OVMF não encontrado:** instale `ovmf` ou defina `KOMA_OVMF_CODE` e
@@ -569,7 +553,7 @@ para o fluxo normal, use uma build por imagem.
 - **`koma-selftest` desconhecido:** use um prefixo válido de suíte e confirme
   que a imagem foi gerada com `KOMA_TEST_IMAGE=1`.
 
-## 18. Segurança e limpeza
+## 17. Segurança e limpeza
 
 - A imagem manual é descartável; use uma cópia se for testar remoção de
   pacotes, `cfdisk` ou comandos destrutivos.

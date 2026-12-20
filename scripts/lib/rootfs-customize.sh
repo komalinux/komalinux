@@ -268,10 +268,6 @@ else
         || fail "local image is missing /system/data/koma/repo"
 fi
 
-install -m 0644 \
-    "$rootfs/linux/boot/kernel/$KOMA_ROOTFS_PRIMARY_BUILD/signing_key.x509" \
-    "$rootfs/linux/config/koma/signing_key.x509"
-
 [[ -x "$rootfs/linux/resources/bin/komad" ]] \
     || fail "komad is missing after the Koma package installation"
 [[ -x "$rootfs/linux/resources/bin/koma-selftest" || "$KOMA_ROOTFS_TEST" != "1" ]] \

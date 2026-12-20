@@ -4,13 +4,11 @@ Koma OS é uma distribuição Linux com **kernel próprio**, **`komad` como PID 
 e organização canônica em `/linux` (base do sistema), `/system` (configuração,
 estado e dados) e `/home` (usuários).
 
-> **Estágio atual:** `0.2-alpha`. A **Fase 1**, a **Fase 2A** (pacotes `.deb`
-> dos binários Rust), a **Fase 2B** (`koma-base` e `koma-kernel`), a **Fase 2C**
-> (repositório APT local e imagem montada via `apt`/`dpkg`) e a **Fase 2D**
-> (perfis local/release, retenção de kernel, repositório HTTPS no GitHub Pages,
-> workflow de release e helper `gh`) estão implementadas. A primeira
-> publicação ainda depende de configurar Pages, Environment `production` e
-> Secrets no GitHub. Ainda não há instalador, ISO live ou ambiente gráfico.
+> **Estágio atual:** `0.3-alpha` (Fase 3). As **Fases 1 e 2 (2A–2D)** estão
+> implementadas, com o repositório APT publicado no GitHub Pages e o kernel
+> `6.18.69-koma.<N>`. A **Fase 3** (serviços declarativos e controle do
+> `komad`) está em andamento. Ainda não há instalador, ISO live ou ambiente
+> gráfico.
 
 Este repositório (`komalinux`) compila o kernel, monta o userland e a imagem
 GPT, inicia no QEMU e valida o fluxo completo com `komad` como PID 1.
@@ -34,11 +32,11 @@ cd komalinux
 ./scripts/docker-dev.sh build   # kernel + initramfs + imagem GPT; imprime o Build ID
 ```
 
-Use o Build ID impresso pelo build (por exemplo `6.18.64-koma.1`) para preparar,
+Use o Build ID impresso pelo build (por exemplo `6.18.69-koma.1`) para preparar,
 gerar a imagem e rodar os testes E2E:
 
 ```bash
-BUILD_ID=6.18.64-koma.1
+BUILD_ID=6.18.69-koma.1
 ./scripts/docker-dev.sh prepare "$BUILD_ID"
 ./scripts/docker-dev.sh disk "$BUILD_ID"
 ./scripts/docker-dev.sh e2e "$BUILD_ID"
@@ -63,7 +61,7 @@ KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh "$BUILD_ID"
 | Elemento | Implementação |
 | --- | --- |
 | Base | Debian trixie via `mmdebstrap`/`apt`, convertida para `/linux`, `/system` e `/home` |
-| Kernel | `6.18.64-koma.<N>`, módulos `.ko.zst` assinados X.509 |
+| Kernel | `6.18.69-koma.<N>`, módulos `.ko.zst` assinados X.509 |
 | PID 1 | `komad` estático (`musl`) |
 | Serviços | `systemd-udevd`, `dbus`, `iwd`, `NetworkManager`, `tty1`..`tty6` |
 | Logs | `/system/data/logs/<serviço>/current.log`, rotação por tamanho |
@@ -243,19 +241,18 @@ artefato que não sobrescreve builds do mesmo dia.
 
 `make build` imprime o Build ID gerado e já valida os artefatos, prepara o
 initramfs, gera os `.deb`, o repositório, o rootfs e cria a imagem GPT com o
-nome da release (por exemplo `koma-0.2-alpha-YYYYMMDD.img`). Sem `BUILD_ID`,
+nome da release (por exemplo `koma-0.3-alpha-YYYYMMDD.img`). Sem `BUILD_ID`,
 `make test` e `make run` usam a última build completa em `build/output`. Para
 escolher uma build:
 
 ```bash
-make test BUILD_ID=6.18.64-koma.2
-make run BUILD_ID=6.18.64-koma.2
+make test BUILD_ID=6.18.69-koma.1
+make run BUILD_ID=6.18.69-koma.1
 ```
 
 Imagens de teste recebem `koma-tests` quando `KOMA_TEST_IMAGE=1`; os alvos E2E
 fazem isso automaticamente. A raiz ext4 de produção gerada por `make build` não
-inclui `koma-selftest`; o initramfs de stage 1 ainda o carrega para testes em
-memória.
+inclui `koma-selftest`; o initramfs de stage 1 ainda o carrega.
 
 ### Versionamento e releases
 
@@ -275,11 +272,11 @@ patch é automático.
 aceitos são `alpha`, `beta`, `rc1`/`rc2`/... e `release`:
 
 ```bash
-# koma-0.2-alpha-20261210
+# koma-0.3-alpha-20261220
 ./scripts/lib/release-name.sh
-# koma-0.2-alpha-20261210.img, sem sobrescrever builds do dia
+# koma-0.3-alpha-20261220.img, sem sobrescrever builds do dia
 ./scripts/lib/release-name.sh build/output .img
-# koma-0.2 (com KOMA_STAGE=release)
+# koma-0.3 (com KOMA_STAGE=release)
 make release-name
 ```
 
@@ -292,7 +289,7 @@ build sempre aponta para a última imagem gerada; é esse caminho que
 
 `make rebuild` não altera `KOMA_VERSION` nem cria novo Build ID de kernel: ele
 reaproveita o kernel atual, recompila os crates e regenera pacotes, repositório,
-rootfs e imagem com a data do dia (`koma-0.2-alpha-YYYYMMDD.img`, com sufixo
+rootfs e imagem com a data do dia (`koma-0.3-alpha-YYYYMMDD.img`, com sufixo
 `-vN` em caso de colisão). Para um novo Build ID de kernel, use `make build`.
 
 ### Build ID e contador do kernel
@@ -305,9 +302,6 @@ próximo número a usar:
 - uma versão nova começa em `koma.1` (por exemplo `6.18.69-koma.1`);
 - uma versão já existente continua a própria sequência, considerando também o
   maior `build/output/<versão>-koma.<N>` existente como piso;
-- o antigo contador global `build/cache/build-counter` não é mais lido nem
-  escrito e pode ser removido com segurança após os builds atuais já terem seus
-  outputs em `build/output` (ou um estado próprio em `build-counters/`);
 - após um build bem-sucedido, o próximo contador da versão é gravado como
   `max(estado_anterior, contador_usado + 1)`; build com falha ou diretório de
   saída já existente não avança o contador;
@@ -325,10 +319,11 @@ make build   # ou ./scripts/build-kernel.sh
 # imprime [PASS] kernel-builder 6.18.69-koma.1
 ```
 
-No estado atual (`6.18.64` com builds `.1`/`.2` em `build/output`), a próxima
-build de `6.18.64` é `6.18.64-koma.3`; depois da primeira build de `6.18.69`,
-voltar para `6.18.64` continua em `.4`, sem misturar as sequências. Para testes
-isolados, `scripts/build-kernel.sh` aceita `KOMA_BUILD_CACHE_DIR`,
+No estado atual (`6.18.69` com a build `.1` e `6.18.64` com builds
+`.1`/`.2`/`.3` em `build/output`), a próxima build de `6.18.69` é
+`6.18.69-koma.2`; builds de outras versões de kernel não alteram essa
+sequência. Para testes isolados,
+`scripts/build-kernel.sh` aceita `KOMA_BUILD_CACHE_DIR`,
 `KOMA_BUILD_OUTPUT_DIR` e `KOMA_BUILD_SOURCE_DIR` no lugar de `build/cache`,
 `build/output` e `build/kernel-source`.
 
@@ -336,17 +331,19 @@ isolados, `scripts/build-kernel.sh` aceita `KOMA_BUILD_CACHE_DIR`,
 
 O repositório APT publicado fica em GitHub Pages, servido a partir de
 `https://komalinux.github.io/komalinux/` (configurável em `KOMA_REPO_URL`). O
-workflow `.github/workflows/release.yml` roda em `release: [published]` ou
-`workflow_dispatch`, faz checkout explícito da tag da release
-(`refs/tags/<tag>`, não da branch `main`), valida que a release tem exatamente
-um pacote versionado `koma-kernel-<build-id>` e o metapacote `koma-kernel`
-correspondente (e, se houver imagem, que o `.img` pertence à mesma release),
-baixa os `.deb` do kernel dos assets do Release, compila os crates Rust e
-`koma-base` no perfil `release`, monta o repositório curado (última revisão de
-cada pacote + 1 kernel), assina `Release.gpg`/`InRelease` com a chave oficial e
-publica `dists/`, `pool/` e `.nojekyll` como artefato do Pages
-(`upload-pages-artifact` + `deploy-pages`). O CI **não** compila kernel nem
-monta a imagem `.img`.
+workflow `.github/workflows/release.yml` roda em `push` na branch `release/apt`
+(merge do PR vindo da `main`) ou manualmente via `workflow_dispatch`. Ele faz
+checkout da `release/apt`, procura a Release publicada mais recente (ordenada
+por data) que tenha exatamente um pacote versionado
+`koma-kernel-<build-id>` e o metapacote
+`koma-kernel_<build-id>-1_all.deb` correspondente, baixa esses dois `.deb`,
+recompila os cinco pacotes Koma (`koma-base`, `koma`, `komad`, `komasys` e
+`koma-tests`) a partir da branch no perfil `release`, monta o repositório
+curado do zero (última revisão de cada pacote + 1 kernel), assina
+`Release.gpg`/`InRelease` com a chave oficial e publica `dists/`, `pool/` e
+`.nojekyll` como artefato do Pages (`upload-pages-artifact` +
+`deploy-pages`). O CI **não** compila kernel nem monta a imagem `.img`; uma
+Release nova de kernel não dispara o workflow.
 
 A tag do GitHub Release representa a **release da distribuição**, não o Build
 ID do kernel: é o nome de `scripts/lib/release-name.sh` com o prefixo `koma-`
@@ -354,13 +351,14 @@ trocado por `v`. Exemplos:
 
 | Release | Tag Git | Assets do Release |
 | --- | --- | --- |
-| `koma-0.2-alpha-20261218` | `v0.2-alpha-20261218` | `koma-kernel-<build-id>_*.deb`, `koma-kernel_<build-id>-1_all.deb`, `koma-0.2-alpha-20261218.img` |
-| `koma-0.2-alpha-20261218-v2` | `v0.2-alpha-20261218-v2` | kernel da build correspondente + `koma-0.2-alpha-20261218-v2.img` |
-| `koma-0.2` (`KOMA_STAGE=release`) | `v0.2` | kernel + `koma-0.2.img` |
+| `koma-0.3-alpha-20261220` | `v0.3-alpha-20261220` | `koma-kernel-<build-id>_*.deb`, `koma-kernel_<build-id>-1_all.deb`, `koma-0.3-alpha-20261220.img` |
+| `koma-0.3-alpha-20261220-v2` | `v0.3-alpha-20261220-v2` | kernel da build correspondente + `koma-0.3-alpha-20261220-v2.img` |
+| `koma-0.3` (`KOMA_STAGE=release`) | `v0.3` | kernel + `koma-0.3.img` |
 
 Não há tag própria por build de kernel (`koma.2`, `koma.3`, ...); kernels
 antigos ficam arquivados como assets das Releases antigas, fora do `pool/` do
-Pages.
+Pages. A Release serve como arquivo dos `.deb` do kernel; a publicação no Pages
+acontece pelo push/merge na `release/apt` ou por `workflow_dispatch` manual.
 
 Configuração inicial no GitHub:
 
@@ -369,16 +367,20 @@ Configuração inicial no GitHub:
 2. **Environment:** crie o environment `production` em
    *Settings → Environments* com as regras de proteção desejadas (por exemplo,
    exigir aprovação e restringir à branch padrão). O job de deploy usa o
-   environment `github-pages`.
-3. **Secrets:** em `production`, cadastre `KOMA_GPG_PRIVATE_KEY` com a chave
+   environment `github-pages`; em *Deployment branches and tags*, permita a
+   branch `release/apt` (além de `main`/tags `v*` já existentes).
+3. **Branch de publicação:** crie `release/apt` e proteja-a para exigir PR
+   vindo da `main`, sem push direto nem force-push.
+4. **Secrets:** em `production`, cadastre `KOMA_GPG_PRIVATE_KEY` com a chave
    privada ASCII-armored da chave oficial de assinatura do repositório e,
    opcionalmente, `KOMA_GPG_PASSPHRASE`. Nunca faça commit da chave privada.
-4. **Chave pública:** versione a chave pública oficial em
+5. **Chave pública:** versione a chave pública oficial em
    `config/koma-archive-keyring.gpg` (recomendado) ou deixe o workflow
    exportá-la da chave importada no CI. O fingerprint pode ser informado em
    `KOMA_GPG_FINGERPRINT`; se houver uma única chave no keyring, é derivado
    automaticamente.
-5. **Workflow:** mantenha o arquivo na branch padrão do repositório; ele já
+6. **Workflow:** mantenha o arquivo na branch padrão (necessária para
+   `workflow_dispatch`) e na `release/apt` (para o gatilho de `push`); ele já
    declara `contents: read` para baixar assets e `pages: write` +
    `id-token: write` no job do Pages.
 
@@ -405,12 +407,14 @@ Fluxo local para publicar um Release e o repositório:
 make build                                  # compila o kernel localmente
 make kernel-deb BUILD_ID=<build-id>         # gera o kernel versionado + metapacote
 make deb                                    # Rust + koma-base (perfil local por padrão)
-BASE=$(./scripts/lib/release-name.sh)       # ex.: koma-0.2-alpha-20261218
-TAG="v${BASE#koma-}"                        # ex.: v0.2-alpha-20261218
+BASE=$(./scripts/lib/release-name.sh)       # ex.: koma-0.3-alpha-20261220
+TAG="v${BASE#koma-}"                        # ex.: v0.3-alpha-20261220
 IMAGE="build/output/<build-id>/${BASE}.img"
 ./scripts/upload-kernel-release.sh --tag "$TAG" --build-id <build-id> \
   --image "$IMAGE"
-# Revise e publique o draft no GitHub (ou use --publish); o workflow publica o Pages.
+# Revise e publique o draft no GitHub (ou use --publish).
+# A Release publicada não dispara o Pages; faça merge/push na release/apt
+# ou rode manualmente workflow_dispatch em Publish APT repository.
 ```
 
 Sem `--tag`, o helper deriva a tag de `scripts/lib/release-name.sh` (com
@@ -453,12 +457,11 @@ antes de fechar a imagem) e valida `apt update`, download/instalação real,
 `apt upgrade`, kernel ativo preservado, builds antigas no GRUB e boot após o
 upgrade.
 
-O Pages/CDN pode manter o índice antigo em cache por cerca de 10 minutos. Para
-evitar 404 em arquivos antigos do `pool/` nesse período, o workflow baixa os
-arquivos do `pool` da publicação anterior e os mantém no novo artefato sem
-indexá-los (`build-publish-repo.sh --previous-repo`). Quando o volume ou a
-banda justificarem, o fallback documentado é um repositório *flat*/CDN/VPS ou
-R2, mantendo o mesmo layout e `KOMA_REPO_URL`.
+O Pages/CDN pode manter o índice antigo em cache por cerca de 10 minutos. O
+workflow atual gera o repositório do zero e não reaproveita o `pool/` antigo;
+arquivos antigos não incluídos na nova publicação deixam de existir. Quando o
+volume ou a banda justificarem, o fallback documentado é um repositório
+*flat*/CDN/VPS ou R2, mantendo o mesmo layout e `KOMA_REPO_URL`.
 
 ### QEMU manual no host
 
@@ -467,8 +470,6 @@ artefatos gerados pelo container:
 
 ```bash
 KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh "$BUILD_ID"
-# ou:
-KOMA_PREBUILT=1 ./tests/manual/run-qemu.sh --initramfs "$BUILD_ID"
 ```
 
 Nesse modo o host só precisa de `qemu-system-x86_64` e OVMF. O script não
@@ -493,7 +494,7 @@ Nesse caso, os comandos de build podem ser executados diretamente no host:
 ```bash
 ./tests/run.sh static
 ./scripts/build-kernel.sh
-BUILD_ID=6.18.64-koma.1
+BUILD_ID=6.18.69-koma.1
 ./tests/run.sh artifacts "$BUILD_ID"
 ./tests/run.sh prepare "$BUILD_ID"
 ./tests/run.sh e2e "$BUILD_ID"
@@ -514,13 +515,13 @@ O runner executa `cargo fmt`, `cargo check`, `cargo clippy`, `cargo test`,
 ./scripts/docker-dev.sh build
 ./scripts/docker-dev.sh publish-repo --build-id <build-id>
 ./scripts/docker-dev.sh upload-release --tag <tag> --build-id <build-id> --image <img>
-# o script imprime o Build ID, por exemplo: 6.18.64-koma.1
+# o script imprime o Build ID, por exemplo: 6.18.69-koma.1
 ```
 
 ### Artefatos da build
 
 ```bash
-BUILD_ID=6.18.64-koma.1
+BUILD_ID=6.18.69-koma.1
 ./scripts/docker-dev.sh artifacts "$BUILD_ID"
 ```
 

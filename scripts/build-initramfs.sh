@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-# Build the Koma stage-1 initramfs and the reusable userland tree.
+# Build the Koma stage-1 initramfs tree and the compressed initramfs artifact.
 #
-# The resulting tree under build/output/<build-id>/mvp-initramfs/ is the single
-# source of the system userland: build-disk-image.sh copies it into the ext4
-# root and adds the firmware stash, while a direct -kernel boot uses the
-# zstd-compressed cpio (CONFIG_RD_ZSTD=y). Only the compressed initramfs is kept
-# as a build artifact; it is what the kernel package ships.
+# The resulting tree under build/output/<build-id>/mvp-initramfs/ is used to
+# produce the zstd-compressed cpio (CONFIG_RD_ZSTD=y) shipped by the kernel
+# package. The disk root is built separately from the signed APT repository.
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_ID="${1:-}"
@@ -138,21 +136,10 @@ rm -rf "$INITRAMFS_DIR/linux/resources/lib64"
 ln -s lib "$INITRAMFS_DIR/linux/resources/lib64"
 echo "[INFO] packaged pinned userland base from $USERLAND_BASE_DIR"
 
-# Firmware is large and is not needed by stage 1. Publish it next to the build
-# artifacts so build-disk-image.sh can install it only in the definitive root.
-FIRMWARE_STASH="$OUTPUT_DIR/userland-firmware"
-rm -rf "$FIRMWARE_STASH"
-mkdir -p "$FIRMWARE_STASH"
-if [[ -d "$INITRAMFS_DIR/linux/resources/lib/firmware" ]]; then
-    cp -a "$INITRAMFS_DIR/linux/resources/lib/firmware/." "$FIRMWARE_STASH/"
-fi
+# Firmware is large and is not needed by stage 1; the disk root receives it
+# from the Debian rootfs packages.
 rm -rf "$INITRAMFS_DIR/linux/resources/lib/firmware"
 mkdir -p "$INITRAMFS_DIR/linux/resources/lib/firmware"
-if [[ ! -f "$FIRMWARE_STASH/rtl_nic/rtl8168h-2.fw" ]] || \
-   ! compgen -G "$FIRMWARE_STASH/iwlwifi-*.ucode" >/dev/null; then
-    echo "[FAIL] essential firmware was not packaged in $FIRMWARE_STASH"
-    exit 1
-fi
 
 # Image-time /etc baseline. There is no runtime seed: the files are copied into
 # the initramfs and therefore into the disk image exactly once during build.
@@ -173,9 +160,6 @@ chmod 0644 "$INITRAMFS_DIR/system/config/passwd" "$INITRAMFS_DIR/system/config/g
     "$INITRAMFS_DIR/system/config/pam.d/login" \
     "$INITRAMFS_DIR/system/config/pam.d/sudo" \
     "$INITRAMFS_DIR/system/config/pam.d/other"
-
-# Compatibility copies used by the module-key validation fallback.
-cp "$OUTPUT_DIR/signing_key.x509" "$INITRAMFS_DIR/linux/config/koma/signing_key.x509"
 
 BIN_DIR="$INITRAMFS_DIR/linux/resources/bin"
 cp "$KOMAD" "$BIN_DIR/komad"
@@ -336,7 +320,7 @@ done
 compgen -G "$INITRAMFS_DIR/linux/config/udev/rules.d/*.rules" >/dev/null \
     || { echo "[FAIL] upstream udev rules are missing"; exit 1; }
 
-rm -f "$INITRAMFS_CPIO" "$OUTPUT_DIR/mvp-initramfs.cpio"
+rm -f "$INITRAMFS_CPIO"
 (
     cd "$INITRAMFS_DIR"
     find . -print0 | sort -z | cpio --null -o --format=newc > "$INITRAMFS_CPIO"
