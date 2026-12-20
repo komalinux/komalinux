@@ -26,6 +26,7 @@ initramfs*
 
 # Imagens e instaladores (gerados localmente, não versionados)
 *.img
+*.img.zst
 *.iso
 *.qcow2
 *.deb

@@ -4,13 +4,15 @@
 # mmdebstrap invokes this script with the rootfs directory as $1, after the
 # Debian base has been installed and while the chroot mounts are still active.
 # The script installs koma-base and the Koma packages from a temporary local
-# bootstrap APT repository signed with the key of the selected profile
+# bootstrap APT repository signed with a temporary local/test bootstrap key
 # (KOMA_REPO_PROFILE=local|release) and provisions the temporary koma test
-# account.
+# account. The final koma-base package supplies the archive keyring for the
+# selected profile (the official public key in the release profile).
 #
-# In the release profile the temporary repository and bootstrap source are
-# removed before the image is closed; only the HTTPS koma.sources and the key
-# at /linux/resources/share/keyrings/koma-archive-keyring.gpg remain.
+# In the release profile the temporary repository, bootstrap source and
+# bootstrap keyring are removed before the image is closed; only the HTTPS
+# koma.sources and the official public key at
+# /linux/resources/share/keyrings/koma-archive-keyring.gpg remain.
 #
 # The canonical /linux, /system and /home layout is applied *after* mmdebstrap
 # returns, by scripts/lib/rootfs-canonicalize.sh. Moving /etc and /var before
@@ -50,7 +52,7 @@ require_env \
     KOMA_ROOTFS_PROFILE \
     KOMA_ROOTFS_REPO_URL \
     KOMA_ROOTFS_REPO \
-    KOMA_ROOTFS_KEY
+    KOMA_ROOTFS_BOOTSTRAP_KEY
 
 case "$KOMA_ROOTFS_PROFILE" in
     local)
@@ -65,7 +67,8 @@ case "$KOMA_ROOTFS_PROFILE" in
 esac
 
 [[ -d "$KOMA_ROOTFS_REPO" ]] || fail "repository is missing: $KOMA_ROOTFS_REPO"
-[[ -s "$KOMA_ROOTFS_KEY" ]] || fail "public key is missing: $KOMA_ROOTFS_KEY"
+[[ -s "$KOMA_ROOTFS_BOOTSTRAP_KEY" ]] \
+    || fail "bootstrap public key is missing: $KOMA_ROOTFS_BOOTSTRAP_KEY"
 
 log "installing the temporary local bootstrap APT repository in /system/data/koma/repo"
 mkdir -p \
@@ -75,12 +78,16 @@ mkdir -p \
     "$rootfs/system/data/koma/lib" \
     "$rootfs/system/data/koma/logs" \
     "$rootfs/linux/config/koma" \
-    "$rootfs/linux/resources/share/keyrings"
+    "$rootfs/linux/resources/share/keyrings" \
+    "$rootfs/run"
 rm -rf "$rootfs/system/data/koma/repo"
 cp -a "$KOMA_ROOTFS_REPO" "$rootfs/system/data/koma/repo"
 
-install -m 0644 "$KOMA_ROOTFS_KEY" \
-    "$rootfs/linux/resources/share/keyrings/koma-archive-keyring.gpg"
+# Keep the bootstrap key separate from the final archive keyring installed by
+# koma-base. In the release profile the bootstrap repo is signed with a local
+# test key, while koma-base supplies the official public key for HTTPS Pages.
+install -m 0644 "$KOMA_ROOTFS_BOOTSTRAP_KEY" \
+    "$rootfs/run/koma-bootstrap-keyring.gpg"
 
 mkdir -p "$rootfs/etc/apt/sources.list.d"
 cat > "$rootfs/etc/apt/sources.list.d/koma-bootstrap.sources" <<'EOF'
@@ -88,7 +95,7 @@ Types: deb
 URIs: file:///system/data/koma/repo
 Suites: koma
 Components: main
-Signed-By: /linux/resources/share/keyrings/koma-archive-keyring.gpg
+Signed-By: /run/koma-bootstrap-keyring.gpg
 EOF
 
 # Build the in-chroot installation script. /tmp is still a real directory at
@@ -221,6 +228,7 @@ EOF
 # because its koma.sources points at file:///system/data/koma/repo; the
 # release profile must keep only the final HTTPS koma.sources.
 rm -f /etc/apt/sources.list.d/koma-bootstrap.sources
+rm -f /run/koma-bootstrap-keyring.gpg
 rm -f /usr/share/keyrings/koma-archive-keyring.gpg
 EOF
     if [[ "$KOMA_ROOTFS_PROFILE" == "release" ]]; then
@@ -239,8 +247,9 @@ chroot "$rootfs" /bin/sh /tmp/koma-rootfs-install.sh
 rm -f "$install_script"
 
 # Defensive host-side cleanup so a failed or interrupted chroot script can
-# never leak the temporary repository or source into the image.
+# never leak the temporary repository, source or bootstrap key into the image.
 rm -f "$rootfs/etc/apt/sources.list.d/koma-bootstrap.sources"
+rm -f "$rootfs/run/koma-bootstrap-keyring.gpg"
 rm -f "$rootfs/usr/share/keyrings/koma-archive-keyring.gpg"
 
 koma_sources="$rootfs/etc/apt/sources.list.d/koma.sources"
@@ -261,6 +270,8 @@ if [[ "$KOMA_ROOTFS_PROFILE" == "release" ]]; then
     if compgen -G "$rootfs/etc/apt/sources.list.d/koma-bootstrap.sources" >/dev/null; then
         fail "temporary bootstrap source leaked into the release image"
     fi
+    [[ ! -e "$rootfs/run/koma-bootstrap-keyring.gpg" ]] \
+        || fail "temporary bootstrap keyring leaked into the release image"
 else
     grep -Fxq 'URIs: file:///system/data/koma/repo' "$koma_sources" \
         || fail "local koma.sources does not point to the local repository"

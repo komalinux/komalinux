@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 # Create or update a draft GitHub Release and attach the locally built kernel
-# packages (and optionally the disk image). The CI release workflow downloads
+# packages (and optionally the raw or .img.zst disk image). The CI release workflow downloads
 # these assets when the release is published or dispatched.
 #
 # Release tag convention (Phase 2D): the tag is the distribution release name
@@ -45,7 +45,7 @@ usage: scripts/upload-kernel-release.sh [--tag TAG] [options]
                      the "koma-" prefix replaced by "v", e.g.
                      v0.2-alpha-20261218; collisions get -v2, -v3, ...)
   --build-id ID      kernel build ID to upload (default: newest .deb present)
-  --image PATH       optionally attach a disk image (.img) as well
+  --image PATH       optionally attach a disk image (.img or .img.zst) as well
   --notes TEXT       release notes used when creating a new draft release
   --publish          publish (un-draft) the release after uploading assets
   --help             show this help

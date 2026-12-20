@@ -18,8 +18,9 @@ Regras:
 
 - `config/release.env` é a fonte única (`KOMA_VERSION` e `KOMA_STAGE`);
   `scripts/lib/release-name.sh` gera o nome-base e o caminho do artefato.
-- `scripts/build-disk-image.sh` grava a imagem com esse nome no diretório da
-  build e mantém o link `koma-disk.img` apontando para a última imagem gerada.
+- `scripts/build-disk-image.sh` grava a imagem crua com esse nome no diretório
+  da build, gera a versão comprimida `.img.zst` para publicação e mantém o link
+  `koma-disk.img` apontando para a última imagem crua gerada.
 - `-vN` só aparece em colisão: a primeira imagem do dia usa o nome base e as
   seguintes recebem `-v2`, `-v3`, ...
 - `KOMA_VERSION` é a versão da **distribuição**, independente do SemVer dos
@@ -50,9 +51,10 @@ Relação tag → assets de um Release:
 - `koma-kernel-<build-id>_<build-id>-1_amd64.deb` e o metapacote
   `koma-kernel_<build-id>-1_all.deb` correspondente (exatamente um pacote
   versionado por Release; o metapacote deve depender exatamente dele);
-- opcionalmente a imagem `.img` com o mesmo nome da release derivado da tag:
-  tag `v0.3-alpha-20261220` → `koma-0.3-alpha-20261220.img` (e
-  `v0.3-alpha-20261220-v2` → `koma-0.3-alpha-20261220-v2.img`);
+- opcionalmente a imagem `.img.zst` com o mesmo nome da release derivado da tag:
+  tag `v0.3-alpha-20261220` → `koma-0.3-alpha-20261220.img.zst` (e
+  `v0.3-alpha-20261220-v2` → `koma-0.3-alpha-20261220-v2.img.zst`); o `.img`
+  cru continua local para QEMU/E2E e não é publicado;
 - o workflow de publicação roda em `push` na branch `release/apt` (merge do
   PR vindo da `main`) ou em `workflow_dispatch` manual; ele seleciona a Release
   publicada mais recente que tenha os dois assets do kernel, compila os pacotes
@@ -66,9 +68,9 @@ BASE=$(./scripts/lib/release-name.sh)   # koma-0.3-alpha-20261220
 TAG="v${BASE#koma-}"                    # v0.3-alpha-20261220
 ./scripts/upload-kernel-release.sh --tag "$TAG" \
   --build-id 6.18.69-koma.1 \
-  --image "build/output/6.18.69-koma.1/${BASE}.img"
+  --image "build/output/6.18.69-koma.1/${BASE}.img.zst"
 # Revisar e publicar o draft (ou acrescentar --publish).
-# Em colisão no mesmo dia: --tag "${TAG}-v2" e imagem "...-v2.img".
+# Em colisão no mesmo dia: --tag "${TAG}-v2" e imagem "...-v2.img.zst".
 ```
 
 O helper cria/atualiza um Release em rascunho apontando para o commit atual
@@ -81,6 +83,23 @@ environment `production`; a chave pública oficial pode ficar versionada em
 Source=GitHub Actions, branch `release/apt` protegida e permitida no environment
 `github-pages`, environment `production`, Secrets) está detalhada no
 [README](../README.md).
+
+Se a Release já está publicada e só falta anexar ou substituir a imagem
+`.img.zst`, o asset pode ser enviado manualmente sem mover a tag nem reenviar o
+kernel:
+
+```bash
+gh release upload v0.3-alpha-20261220 \
+  build/output/6.18.69-koma.1/koma-0.3-alpha-20261220.img.zst
+# --clobber apenas quando for substituir um asset existente com o mesmo nome.
+```
+
+A imagem publicada é uma imagem GPT crua comprimida com zstd; para QEMU ou
+gravação em mídia, descompacte antes:
+
+```bash
+zstd -d koma-0.3-alpha-20261220.img.zst -o koma-0.3-alpha-20261220.img
+```
 
 ---
 
@@ -111,9 +130,9 @@ Source=GitHub Actions, branch `release/apt` protegida e permitida no environment
     * [x] um único repositório Git (`komalinux`); Pages via GitHub Actions artifact (`upload-pages-artifact` + `deploy-pages`), sem branch `gh-pages`; URL inicial `https://komalinux.github.io/komalinux/`;
     * [x] perfis `KOMA_REPO_PROFILE=local|release` no `koma-base`, com a mesma chave em `/usr/share/keyrings/koma-archive-keyring.gpg` (pacote em `/linux/resources/share/keyrings/koma-archive-keyring.gpg`); `local` usa chave de teste + `file:///system/data/koma/repo`, `release` usa chave oficial + HTTPS;
     * [x] chave de assinatura dedicada: pública versionada/exportada no CI, privada somente em GitHub Secrets/Environment `production` protegido, nunca no Git;
-    * [x] compilação do kernel local; `.deb` do kernel (pacote versionado + metapacote) e a imagem `.img` gerada localmente são anexados como assets de um Release em rascunho; workflow em `push` na `release/apt`/`workflow_dispatch` manual seleciona a Release publicada mais recente com os dois assets do kernel, compila os cinco pacotes Koma no perfil `release`, assina e publica no Pages (o CI não compila kernel nem monta imagem);
+    * [x] compilação do kernel local; `.deb` do kernel (pacote versionado + metapacote) e a imagem `.img.zst` gerada localmente são anexados como assets de um Release em rascunho; workflow em `push` na `release/apt`/`workflow_dispatch` manual seleciona a Release publicada mais recente com os dois assets do kernel, compila os cinco pacotes Koma no perfil `release`, assina e publica no Pages (o CI não compila kernel nem monta imagem);
     * [x] curadoria do repo publicado: última revisão de cada pacote + 1 kernel mais recente; validar correspondência `koma-kernel` × `koma-kernel-<build-id>` e `koma-base` no perfil `release`; `koma-tests` pode ir ao Pages para E2E, mas nunca à imagem de produção; kernels antigos ficam arquivados em Releases, não no Pages;
-    * [x] bootstrap do rootfs `release` usa repo local temporário assinado com a chave oficial, remove repo/fonte temporários e não inclui `/system/data/koma/repo` na imagem de produção; `active-build` gravado deterministicamente no chroot;
+    * [x] bootstrap do rootfs `release` usa repo local temporário assinado com a chave local de bootstrap, remove repo/fonte/chave temporários e não inclui `/system/data/koma/repo` na imagem de produção; a imagem final mantém apenas a chave pública oficial embutida pelo `koma-base`; `active-build` gravado deterministicamente no chroot;
     * [x] retenção local do kernel: `active-build` + `previous-build`, helper de `APT::NeverAutoRemove` (regex ancorada, fail-safe, recalculado no `postrm`, sem `prerm`); ignorar `uname -r` do host em chroot;
     * [x] publicação com `InRelease`/`Release.gpg`, `.nojekyll` e polling/retry no E2E remoto; o CI gera o repo do zero sem reaproveitar o `pool/` antigo;
     * [x] fallback documentado para repo *flat*/CDN/VPS quando o volume/banda justificar; domínio próprio e `koma-packages` adiados para depois da primeira ISO;

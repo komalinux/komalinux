@@ -3,7 +3,7 @@ set -Eeuo pipefail
 
 # Build a raw GPT disk image for the Koma OS canonical layout.
 #
-#   vda1  EF00  FAT32 512 MiB  label KOMA-ESP   GRUB2 EFI + immutable stub
+#   vda1  EF00  FAT32 64 MiB   label KOMA-ESP   GRUB2 EFI + immutable stub
 #   vda2  8300  ext4  rest     label KOMA-ROOT  canonical tree + build cache
 #
 # The image is created without host root privileges: partition filesystems are
@@ -31,8 +31,9 @@ usage() {
     echo "  The first build is the default GRUB entry; every build is installed"
     echo "  under /system/data/koma/builds/ and listed in the boot menu."
     echo "  Without a build-id, the newest complete build under build/output is used."
-    echo "  env: KOMA_DISK_SIZE (default 9G), KOMA_ESP_SIZE (default 512M)"
+    echo "  env: KOMA_DISK_SIZE (default 1536M), KOMA_ESP_SIZE (default 64M)"
     echo "       KOMA_DISK_IMAGE (default: koma-<versao>-<estagio>-<data>.img in the build dir)"
+    echo "       KOMA_DISK_COMPRESS (default auto: 1 for the release-named image, 0 for KOMA_DISK_IMAGE)"
     echo "       KOMA_DISK_MANIFEST, KOMA_GRUB_STUB_OUT, KOMA_GRUB_MENU_OUT"
     echo "       KOMA_GRUB_TIMEOUT (default 10), KOMA_GRUB_EXTRA_CMDLINE (appended to every entry)"
     echo "       KOMA_GRUB_DEFAULT_BUILD (default: first build; must be one of the installed builds)"
@@ -95,8 +96,12 @@ done
 
 OUTPUT_DIR="$ROOT/build/output/$BUILD_ID"
 IMAGE_LINK=""
+COMPRESS_IMAGE="${KOMA_DISK_COMPRESS:-auto}"
 if [[ -n "${KOMA_DISK_IMAGE:-}" ]]; then
     IMAGE="$KOMA_DISK_IMAGE"
+    if [[ "$COMPRESS_IMAGE" == "auto" ]]; then
+        COMPRESS_IMAGE=0
+    fi
 else
     [[ -f "$RELEASE_ENV" ]] || {
         echo "[FAIL] release env not found: $RELEASE_ENV" >&2
@@ -106,14 +111,17 @@ else
     . "$RELEASE_ENV"
     IMAGE="$(koma_release_artifact "$OUTPUT_DIR" .img)"
     IMAGE_LINK="$OUTPUT_DIR/koma-disk.img"
+    if [[ "$COMPRESS_IMAGE" == "auto" ]]; then
+        COMPRESS_IMAGE=1
+    fi
 fi
 IMAGE_MANIFEST="${KOMA_DISK_MANIFEST:-$OUTPUT_DIR/koma-disk-manifest.json}"
 STUB_OUT="${KOMA_GRUB_STUB_OUT:-$OUTPUT_DIR/koma-grub-stub.cfg}"
 MENU_OUT="${KOMA_GRUB_MENU_OUT:-$OUTPUT_DIR/koma-grub-menu.cfg}"
 USERLAND_MANIFEST="$ROOT/build/output/$BUILD_ID/userland-manifest.json"
 USERLAND_BASE_MANIFEST="$ROOT/build/output/$BUILD_ID/userland-base-manifest.json"
-DISK_SIZE="${KOMA_DISK_SIZE:-9G}"
-ESP_SIZE="${KOMA_ESP_SIZE:-512M}"
+DISK_SIZE="${KOMA_DISK_SIZE:-1536M}"
+ESP_SIZE="${KOMA_ESP_SIZE:-64M}"
 GRUB_TIMEOUT="${KOMA_GRUB_TIMEOUT:-10}"
 GRUB_EXTRA_CMDLINE="${KOMA_GRUB_EXTRA_CMDLINE:-}"
 DEFAULT_BUILD="${KOMA_GRUB_DEFAULT_BUILD:-$BUILD_ID}"
@@ -138,6 +146,11 @@ fail() {
     echo "[FAIL] $*" >&2
     exit 1
 }
+
+if [[ "$COMPRESS_IMAGE" != "0" && "$COMPRESS_IMAGE" != "1" ]]; then
+    fail "KOMA_DISK_COMPRESS must be 0, 1 or auto (got '$COMPRESS_IMAGE')"
+fi
+IMAGE_ZST="${IMAGE}.zst"
 
 # Resolve a path inside the staged rootfs without following its absolute
 # compatibility symlinks (/usr, /etc, /var, ...) through the host root.
@@ -457,11 +470,8 @@ for build_id in "${ALL_BUILD_IDS[@]}"; do
         || fail "build registry for $build_id has no compressed initramfs payload"
 done
 
-# /linux/boot keeps the factory kernel/initramfs and the recovery stub copy.
-cp "$ROOT/build/output/$BUILD_ID/vmlinuz" "$ROOT_STAGE/linux/boot/vmlinuz"
-cp "$ROOT/build/output/$BUILD_ID/initramfs.cpio.zst" "$ROOT_STAGE/linux/boot/initramfs.cpio.zst"
-cp "$STUB_CFG" "$ROOT_STAGE/linux/boot/grub-stub.cfg"
-
+# /linux/boot holds the ESP mountpoint and the per-build immutable kernel
+# payloads installed by koma-kernel-<build-id> under /linux/boot/kernel/.
 cp "$MENU_CFG" "$ROOT_STAGE/system/data/koma/boot/grub.cfg"
 
 # Resolve the messagebus GID from the assembled rootfs.
@@ -675,6 +685,13 @@ PY
 if [[ -n "$IMAGE_LINK" ]]; then
     ln -sfn "$(basename "$IMAGE")" "$IMAGE_LINK"
     echo "[INFO] image link: $IMAGE_LINK -> $(basename "$IMAGE")"
+fi
+
+if [[ "$COMPRESS_IMAGE" == "1" ]]; then
+    log "compressing image: $IMAGE -> $IMAGE_ZST (zstd -19)"
+    rm -f "$IMAGE_ZST"
+    zstd -q -19 -T0 -f "$IMAGE" -o "$IMAGE_ZST"
+    echo "[INFO] compressed image: $IMAGE_ZST ($(stat -c '%s' "$IMAGE_ZST") bytes)"
 fi
 
 echo "[PASS] koma-disk-image $BUILD_ID"

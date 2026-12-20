@@ -397,10 +397,12 @@ Escopo:
   imagem de produção. Tamanho esperado do repo publicado: ~43–44 MiB (um kernel
   de ~41,8 MiB + última revisão dos demais);
 - **bootstrap do rootfs no perfil `release`**: durante a montagem da imagem, o
-  repositório local temporário deve ser assinado com a mesma chave do perfil
-  (oficial) e usado por um `sources.list.d` temporário. O repo e a fonte
-  temporários são removidos antes de fechar a imagem; a imagem de produção
-  mantém apenas o `koma.sources` HTTPS e não inclui `/system/data/koma/repo`;
+  repositório local temporário é assinado com a chave local de teste e usado
+  por um `sources.list.d` temporário; o `koma-base` release embute a chave
+  pública oficial. O repo, a fonte e a chave temporários são removidos antes de
+  fechar a imagem; a imagem de produção mantém apenas o `koma.sources` HTTPS e
+  não inclui `/system/data/koma/repo`. Gerar a imagem release não exige a chave
+  privada oficial;
 - **retenção local do kernel**: manter kernel ativo + 1 anterior por meio de
   `/system/data/koma/active-build` e `/system/data/koma/previous-build`. O
   `postinst` do kernel grava `previous-build` ao trocar a build ativa (sem
@@ -454,10 +456,10 @@ release pode amadurecer depois.
   `contents: read` no build, `pages: write` + `id-token: write` no deploy,
   environment `production` para secrets);
 - `scripts/build-rootfs.sh` + `scripts/lib/rootfs-customize.sh` com bootstrap
-  local temporário assinado pela chave do perfil, remoção no perfil `release`
-  de `/system/data/koma/repo` e da fonte temporária, `active-build`
-  determinístico no chroot e chave acessível em `/usr/share/keyrings` antes da
-  canonicalização;
+  local temporário assinado pela chave local de teste, remoção no perfil
+  `release` de `/system/data/koma/repo`, da fonte temporária e da chave de
+  bootstrap, `active-build` determinístico no chroot e chave pública final
+  acessível em `/usr/share/keyrings` antes da canonicalização;
 - `scripts/koma-kernel-retention.sh` (POSIX) + `postinst`/`postrm` do kernel
   (`active-build` + `previous-build`, reinstalação idempotente, fail-safe,
   `APT::NeverAutoRemove` com regex ancorada/escapada, sem `prerm`);
@@ -560,7 +562,7 @@ opt-in (`KOMA_E2E_REMOTE=1 tests/e2e/test-qemu-apt-remote.sh`).
 
 ### 9.4. Por entrega de sistema
 
-- imagem GPT válida (`koma-0.3-alpha-YYYYMMDD.img`);
+- imagem GPT válida (`koma-0.3-alpha-YYYYMMDD.img`, com `.img.zst` para publicação);
 - boot OVMF/GRUB até `komad`, com rootfs montado via `apt`/`dpkg`;
 - E2E de space, disco, estado, udev, userland, rede e apt verdes;
 - `dpkg --verify` sem erros e `systemd` ausente da imagem;

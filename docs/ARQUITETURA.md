@@ -109,9 +109,10 @@ as regras `udev` e a configuração de fábrica.
 
 Subdiretórios relevantes:
 
-- `/linux/boot`: `vmlinuz`, `initramfs.cpio.zst`, `grub-stub.cfg`, o ponto de
-  montagem da ESP em `/linux/boot/efi` e, a partir da Fase 2B, o payload
-  imutável de cada kernel empacotado em `/linux/boot/kernel/<build-id>/`.
+- `/linux/boot`: o ponto de montagem da ESP em `/linux/boot/efi` e os payloads
+  imutáveis de cada kernel empacotado em `/linux/boot/kernel/<build-id>/`
+  (`vmlinuz`, `initramfs.cpio.zst`, manifesto e certificado); o stub GRUB fica
+  apenas na ESP (`EFI/koma/grub.cfg`).
 - `/linux/resources`: árvore equivalente a `/usr` (`bin`, `lib`, `libexec`,
   `share`).
 - `/linux/config/udev`: `udev.conf`, `rules.d` e helpers.
@@ -493,15 +494,15 @@ para esse arquivo.
 | `scripts/build-kernel-deb.sh` | gera o kernel versionado por Build ID e o metapacote `koma-kernel` |
 | `scripts/build-apt-repo.sh` | gera e assina o repositório APT (`Packages`, `Release`, `InRelease`, `.nojekyll`) nos perfis local/release |
 | `scripts/build-publish-repo.sh` | cura os `.deb` (última revisão + 1 kernel), valida o `koma-base` release e gera o repo assinado para o Pages |
-| `scripts/upload-kernel-release.sh` | cria/atualiza um GitHub Release em rascunho via `gh` e anexa os `.deb` do kernel (e imagem opcional) |
+| `scripts/upload-kernel-release.sh` | cria/atualiza um GitHub Release em rascunho via `gh` e anexa os `.deb` do kernel (e imagem `.img.zst` opcional) |
 | `scripts/koma-kernel-retention.sh` | helper POSIX `APT::NeverAutoRemove` (ativo + anterior, fail-safe, sem apagar pacotes) |
-| `scripts/lib/apt-key.sh` | chave GPG de teste local e chave oficial release (pública versionada/exportada, privada via `KOMA_GPG_PRIVATE_KEY`) |
+| `scripts/lib/apt-key.sh` | chave GPG de teste local (também usada no bootstrap temporário) e chave oficial release (pública versionada/exportada, privada via `KOMA_GPG_PRIVATE_KEY`) |
 | `scripts/build-rootfs.sh` | monta o rootfs Debian via `mmdebstrap` e instala os pacotes Koma com `apt`/`dpkg` (bootstrap local/release) |
 | `scripts/lib/rootfs-customize.sh` | hook de instalação do rootfs (bootstrap local temporário, contas, identidade, estado determinístico) |
 | `.github/workflows/release.yml` | workflow de publicação do repo curado no Pages (`push` em `release/apt`/`workflow_dispatch`) |
 | `scripts/lib/rootfs-canonicalize.sh` | converte o rootfs Debian para `/linux`, `/system` e `/home` |
 | `config/versions.env` | fonte única das versões fixadas de kernel, userland e rede |
-| `scripts/build-disk-image.sh` | monta a imagem GPT, ESP, raiz ext4 e menu GRUB (rootfs APT por padrão) |
+| `scripts/build-disk-image.sh` | monta a imagem GPT, ESP, raiz ext4 e menu GRUB (rootfs APT por padrão), gera `.img` local e `.img.zst` para a imagem nomeada da release |
 | `scripts/lib/grub-menu.sh` | renderiza o menu GRUB em POSIX sh (imagem e pacote) |
 | `scripts/koma-grub-menu.sh` | helper instalado em `/linux/resources/bin/koma-grub-menu` |
 | `scripts/lib/ovmf.sh` | localiza OVMF para QEMU |
@@ -656,10 +657,11 @@ Regras implementadas:
   `issue`, `preferences.d`, `sources.list.d`, keyring, `koma/logs.toml` e
   `sudoers.d`); payload de kernel e helpers ficam sob `/linux`;
 - `koma-base` é instalado primeiro no rootfs; os demais pacotes Koma vêm do
-  bootstrap local temporário assinado com a chave do perfil (teste no `local`,
-  oficial no `release`). No perfil `release` o repo/bootstrap é removido antes
-  de fechar a imagem e só permanece o `koma.sources` HTTPS; o `active-build` do
-  build primário é gravado deterministicamente no chroot;
+  bootstrap local temporário assinado com a chave local de teste (inclusive no
+  perfil `release`). No perfil `release` o repo, a fonte e a chave de bootstrap
+  são removidos antes de fechar a imagem; ficam apenas o `koma.sources` HTTPS e
+  a chave pública oficial embutida pelo `koma-base`. O `active-build` do build
+  primário é gravado deterministicamente no chroot;
 - o kernel ativo é instalado com `KOMA_SKIP_GRUB_UPDATE=1`; o menu é
   renderizado depois com o UUID real da raiz;
 - `komasys` não instala pacotes; ele apenas consulta estado e controla serviços
@@ -704,8 +706,11 @@ Componentes implementados:
   `scripts/upload-kernel-release.sh` cria/atualiza um Release em rascunho via
   `gh` (verificando `gh auth status`, `--target` no commit atual, falha se a
   tag/Release já estiver publicada) e anexa o pacote versionado, o metapacote
-  `koma-kernel` e, opcionalmente, a imagem `.img` da mesma release.
-  `make publish-repo` gera localmente o repo curado/assinado;
+  `koma-kernel` e, opcionalmente, a imagem `.img.zst` da mesma release. Em uma
+  Release já publicada, anexar/substituir apenas o asset `.img.zst` pode ser
+  feito manualmente com `gh release upload <tag> <arquivo>.img.zst` (sem mover
+  a tag nem alterar os `.deb` do kernel). `make publish-repo` gera localmente o
+  repo curado/assinado;
 - **workflow `.github/workflows/release.yml`:** dispara em `push` na branch
   `release/apt` (merge do PR vindo da `main`) e em `workflow_dispatch` manual,
   faz checkout da `release/apt`, procura a Release publicada mais recente
@@ -726,13 +731,14 @@ Componentes implementados:
   produção. O repo publicado tem ~43–44 MiB (1 kernel ~41,8 MiB + demais
   pacotes);
 - **bootstrap do rootfs `release`:** `scripts/build-rootfs.sh` gera um repo
-  local temporário assinado com a chave oficial (ou de teste no local),
-  instala os pacotes via chroot e remove o repo/fonte/bootstrap antes de
-  fechar a imagem; a imagem de produção fica só com `koma.sources` HTTPS e sem
-  `/system/data/koma/repo`. A chave é exposta temporariamente em
-  `/usr/share/keyrings/koma-archive-keyring.gpg` enquanto `/usr` ainda não é
-  symlink; o `active-build` é gravado deterministicamente para o build primário
-  no chroot e a retenção é recalculada;
+  local temporário assinado com a chave local de teste, instala os pacotes via
+  chroot e remove o repo/fonte/chave de bootstrap antes de fechar a imagem; a
+  imagem de produção fica só com `koma.sources` HTTPS, a chave pública oficial
+  embutida pelo `koma-base` e sem `/system/data/koma/repo`. Assim, gerar a
+  imagem `release` não exige a chave privada oficial. Durante o chroot a chave
+  de bootstrap fica em `/run/koma-bootstrap-keyring.gpg`; o `active-build` é
+  gravado deterministicamente para o build primário no chroot e a retenção é
+  recalculada;
 - **retenção local do kernel:** `scripts/koma-kernel-retention.sh` instalado
   pelo `koma-base`; `postinst`/`postrm` do kernel descritos em §10.2; sem
   bloqueio `prerm`;

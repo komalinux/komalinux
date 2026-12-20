@@ -10,8 +10,9 @@ set -Eeuo pipefail
 # KOMA_REPO_PROFILE=local (default) installs from the signed local test
 # repository and keeps file:///system/data/koma/repo in the test image.
 # KOMA_REPO_PROFILE=release bootstraps from a temporary local repository signed
-# with the official key, removes that repository/source before finishing, and
-# leaves only the HTTPS koma.sources in the production image.
+# with the local bootstrap key, removes that repository/source/key before
+# finishing, and leaves only the HTTPS koma.sources and the official public
+# key embedded by koma-base in the production image.
 #
 # Usage:
 #   scripts/build-rootfs.sh [--test] [--force] [build-id ...]
@@ -272,14 +273,52 @@ if [[ "$KOMA_REPO_PROFILE" == "release" ]]; then
     BOOTSTRAP_REPO="$CACHE_DIR/bootstrap-repo.$$"
     rm -rf "$BOOTSTRAP_REPO"
     BOOTSTRAP_REPO_TMP="$BOOTSTRAP_REPO"
-    log "building a temporary local bootstrap repository signed with the official key"
-    if ! KOMA_REPO_PROFILE="$KOMA_REPO_PROFILE" \
+    bootstrap_gnupghome="$ROOT/build/cache/gnupg-repo"
+    bootstrap_key_info="$(
+        env -u KOMA_APT_PUBLIC_KEY \
+            -u KOMA_APT_PUBLIC_KEY_ARMORED \
+            -u KOMA_APT_KEY_FINGERPRINT_FILE \
+            -u KOMA_APT_KEY_FINGERPRINT \
+            -u KOMA_GPG_FINGERPRINT \
+            ROOT="$ROOT" \
+            KOMA_REPO_PROFILE=local \
+            KOMA_APT_KEY_CACHE="$KOMA_APT_KEY_CACHE" \
+            KOMA_APT_GNUPGHOME="$bootstrap_gnupghome" \
+            bash -c '
+                set -Eeuo pipefail
+                # shellcheck source=scripts/lib/apt-key.sh
+                source "$1/scripts/lib/apt-key.sh"
+                bootstrap_fingerprint="$(koma_apt_key_ensure)"
+                printf "%s\n%s\n" "$bootstrap_fingerprint" "$KOMA_APT_PUBLIC_KEY"
+            ' _ "$ROOT"
+    )"
+    mapfile -t bootstrap_key_lines <<<"$bootstrap_key_info"
+    [[ "${#bootstrap_key_lines[@]}" -eq 2 ]] \
+        || fail "could not resolve the local bootstrap key for the release rootfs"
+    bootstrap_fingerprint="${bootstrap_key_lines[0]}"
+    bootstrap_public_key="${bootstrap_key_lines[1]}"
+    [[ -s "$bootstrap_public_key" ]] \
+        || fail "bootstrap public key is missing: $bootstrap_public_key"
+    [[ "$bootstrap_fingerprint" != "$fingerprint" ]] \
+        || fail "release bootstrap key must differ from the official release key ($fingerprint)"
+
+    log "building a temporary local bootstrap repository signed with the local bootstrap key"
+    if ! env -u KOMA_APT_PUBLIC_KEY \
+        -u KOMA_APT_PUBLIC_KEY_ARMORED \
+        -u KOMA_APT_KEY_FINGERPRINT_FILE \
+        -u KOMA_APT_KEY_FINGERPRINT \
+        -u KOMA_GPG_FINGERPRINT \
+        KOMA_REPO_PROFILE=local \
         KOMA_REPO_URL="$KOMA_REPO_URL" \
+        KOMA_APT_KEY_CACHE="$KOMA_APT_KEY_CACHE" \
+        KOMA_APT_GNUPGHOME="$bootstrap_gnupghome" \
         KOMA_DEB_OUT="$DEB_DIR" \
         KOMA_REPO_OUT="$BOOTSTRAP_REPO" \
         "$ROOT/scripts/build-apt-repo.sh" >&2; then
         fail "failed to build the release bootstrap repository"
     fi
+else
+    bootstrap_public_key="$KOMA_APT_PUBLIC_KEY"
 fi
 
 export KOMA_ROOTFS_BUILD_IDS="${BUILD_IDS[*]}"
@@ -288,7 +327,7 @@ export KOMA_ROOTFS_TEST="$TEST_IMAGE"
 export KOMA_ROOTFS_PROFILE="$KOMA_REPO_PROFILE"
 export KOMA_ROOTFS_REPO_URL="$KOMA_REPO_URL"
 export KOMA_ROOTFS_REPO="$BOOTSTRAP_REPO"
-export KOMA_ROOTFS_KEY="$KOMA_APT_PUBLIC_KEY"
+export KOMA_ROOTFS_BOOTSTRAP_KEY="$bootstrap_public_key"
 export DEBIAN_FRONTEND=noninteractive
 
 log "running mmdebstrap ($mmdebstrap_mode) for suite $DEBIAN_SUITE"
@@ -310,6 +349,17 @@ if [[ -n "$BOOTSTRAP_REPO_TMP" ]]; then
     BOOTSTRAP_REPO_TMP=""
 fi
 trap - EXIT
+
+final_keyring="$WORK_TARGET/linux/resources/share/keyrings/koma-archive-keyring.gpg"
+[[ -s "$final_keyring" ]] \
+    || fail "rootfs archive keyring is missing: $final_keyring"
+final_keyring_fingerprint="$(koma_apt_key_file_fingerprint "$final_keyring")"
+[[ "$final_keyring_fingerprint" == "$fingerprint" ]] \
+    || fail "rootfs archive keyring fingerprint $final_keyring_fingerprint does not match the selected profile key $fingerprint"
+[[ ! -e "$WORK_TARGET/run/koma-bootstrap-keyring.gpg" ]] \
+    || fail "temporary bootstrap keyring leaked into the rootfs"
+[[ ! -e "$WORK_TARGET/etc/apt/sources.list.d/koma-bootstrap.sources" ]] \
+    || fail "temporary bootstrap source leaked into the rootfs"
 
 # mmdebstrap unmounts its chroot before returning. Convert the Debian layout
 # into the canonical Koma layout now that no apt cleanup is running.

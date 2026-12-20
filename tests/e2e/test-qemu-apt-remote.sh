@@ -6,7 +6,7 @@ set -Eeuo pipefail
 #
 # Validates the published HTTPS repository (GitHub Pages), polls until the new
 # signed InRelease/Release.gpg and package index are visible, builds a release
-# profile disk image bootstrapped with the official key, and boots it twice:
+# profile disk image bootstrapped with a temporary local key, and boots it twice:
 #   boot1: apt update, real remote download/install, apt upgrade, active kernel
 #          preserved and old builds still in the GRUB menu.
 #   boot2: the system boots normally after the upgrade with the same active
@@ -53,10 +53,6 @@ fingerprint="$(koma_apt_key_ensure)"
 [[ -n "$fingerprint" ]] || koma_test_fail "could not resolve the official release key"
 [[ -s "$KOMA_APT_PUBLIC_KEY" ]] \
     || koma_test_fail "official public key is missing: $KOMA_APT_PUBLIC_KEY"
-if ! GNUPGHOME="$KOMA_APT_GNUPGHOME" gpg --batch --list-secret-keys "$fingerprint" \
-    >/dev/null 2>&1; then
-    koma_test_fail "official signing key $fingerprint is unavailable; set KOMA_GPG_PRIVATE_KEY_FILE/KOMA_GPG_PRIVATE_KEY to build the release bootstrap repository"
-fi
 
 [[ -d "$DEB_DIR" ]] || koma_test_fail "package directory is missing: $DEB_DIR"
 if ! compgen -G "$DEB_DIR/koma-kernel-${BUILD_ID}_"*.deb >/dev/null; then

@@ -30,6 +30,9 @@ PUBLISH ?=
 export KOMA_CONTAINER_ENGINE
 export KOMA_DEV_IMAGE
 export KOMA_DISK_IMAGE
+export KOMA_DISK_SIZE
+export KOMA_ESP_SIZE
+export KOMA_DISK_COMPRESS
 export KOMA_GRUB_TIMEOUT
 export KOMA_REPO_PROFILE
 export KOMA_REPO_URL
@@ -83,6 +86,14 @@ else
   do_upload_release := $(DOCKER) upload-release
 endif
 
+# The release profile builds its temporary bootstrap repository internally;
+# it does not use build/output/repo or need the official signing private key.
+ifneq ($(filter release,$(KOMA_REPO_PROFILE)),)
+  do_repo_for_image := :
+else
+  do_repo_for_image := $(do_repo)
+endif
+
 .PHONY: help setup hooks release-name check build prepare disk repo rootfs rebuild test deb kernel-deb test-packages publish-repo upload-kernel-release test-remote run all clean
 
 help: ## Mostra esta ajuda
@@ -113,7 +124,7 @@ build: ## Kernel + artefatos + pacotes + rootfs apt + imagem GPT
 	$(do_prepare) "$$build_id"; \
 	$(do_deb); \
 	$(do_kernel_deb) "$$build_id"; \
-	$(do_repo); \
+	$(do_repo_for_image); \
 	$(do_disk) "$$build_id"
 
 prepare: ## Recompila crates + initramfs, reaproveitando o kernel atual
@@ -123,11 +134,11 @@ repo: ## Gera o repositório APT local assinado a partir dos .deb
 	$(do_repo)
 
 rootfs: ## Gera/reaproveita o rootfs Debian da Fase 2C
-	$(do_repo)
+	@$(do_repo_for_image)
 	$(do_rootfs) $(if $(BUILD_ID),"$(BUILD_ID)")
 
 disk: ## Refaz só a imagem GPT (rootfs apt + initramfs atual)
-	$(do_repo)
+	@$(do_repo_for_image)
 	$(do_disk) $(if $(BUILD_ID),"$(BUILD_ID)")
 
 rebuild: ## Recompila crates + pacotes + rootfs apt + imagem GPT (sem kernel)
@@ -135,7 +146,7 @@ rebuild: ## Recompila crates + pacotes + rootfs apt + imagem GPT (sem kernel)
 	$(do_prepare) $(if $(BUILD_ID),"$(BUILD_ID)")
 	$(do_deb)
 	$(do_kernel_deb) $(if $(BUILD_ID),"$(BUILD_ID)")
-	$(do_repo)
+	@$(do_repo_for_image)
 	$(do_disk) $(if $(BUILD_ID),"$(BUILD_ID)")
 
 test: ## Suítes E2E no QEMU (última build por padrão)
@@ -154,7 +165,7 @@ test-packages: ## Valida os .deb de make deb e make kernel-deb
 publish-repo: ## Gera o repositório release curado/assinado para GitHub Pages
 	$(do_publish_repo) $(if $(BUILD_ID),--build-id "$(BUILD_ID)")
 
-upload-kernel-release: ## Cria/atualiza Release rascunho e anexa .deb do kernel (TAG= IMAGE= PUBLISH=1)
+upload-kernel-release: ## Cria/atualiza Release rascunho e anexa .deb do kernel e imagem (TAG= IMAGE= PUBLISH=1)
 	$(do_upload_release) --tag "$(TAG)" $(if $(BUILD_ID),--build-id "$(BUILD_ID)") $(if $(IMAGE),--image "$(IMAGE)") $(if $(filter 1,$(PUBLISH)),--publish)
 
 test-remote: ## E2E remoto opt-in contra GitHub Pages (KOMA_REPO_URL=...)

@@ -40,8 +40,14 @@ pacotes Debian e demora mais. A saída fica em:
 
 ```text
 build/output/<build-id>/koma-0.3-alpha-YYYYMMDD.img
+build/output/<build-id>/koma-0.3-alpha-YYYYMMDD.img.zst
 build/output/<build-id>/koma-disk.img -> imagem mais recente
 ```
+
+> A imagem publicada no GitHub Releases é gerada no perfil `release` e
+> distribuída como `.img.zst`. Para usar uma imagem baixada no QEMU ou gravar
+> em disco/USB, descompacte antes:
+> `zstd -d koma-0.3-alpha-YYYYMMDD.img.zst -o koma-0.3-alpha-YYYYMMDD.img`.
 
 Descubra o Build ID usado:
 
